@@ -172,11 +172,13 @@ If the user abandons the session, this session has staged and committed nothing,
 On approval, `git add` exactly the files you wrote or edited this session, each by path. Never `git add -A` or `git add .`, since the user may have unrelated edits open in their editor, and a blanket add sweeps them into the red commit. Then commit on the branch.
 
 ```
-Architect #<N>: <ticket title>
+<type>: #<N> architect red
 
 Interface and acceptance tests. Red.
 Issue: #<N>
 ```
+
+`<type>` is the ticket title's type, `feat` or `fix`.
 
 An amended ADR adds one line per amendment under the body, `Amends ADR-0003: <why, one line>`, since the file itself carries no history.
 

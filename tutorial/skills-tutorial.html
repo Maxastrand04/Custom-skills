@@ -421,7 +421,7 @@
   <div class="term-body">
 <div class="in">&gt; looks good, commit</div>
 <div class="out"><span class="bullet">⏺</span><div>
-<p>Committed <b>a1b2c3d</b> Architect #42: Keep users logged in across reloads.<br>Branch 42-fix-expired-session. Tests 5 written, 5 red.</p>
+<p>Committed <b>a1b2c3d</b> fix: #42 architect red.<br>Branch 42-fix-expired-session. Tests 5 written, 5 red.</p>
 </div></div>
 <div class="in">&gt; /context</div>
 <div class="out"><span class="bullet">⏺</span><div>
@@ -723,25 +723,25 @@
   <a href="#architect-ticket">
     <circle cx="230" cy="170" r="9" fill="#c98282"/>
     <text x="230" y="200" fill="#cfcfcf" font-size="12" text-anchor="middle">architect-ticket</text>
-    <text x="230" y="218" fill="#8c8c8c" font-size="11" text-anchor="middle" class="mono">Architect #42</text>
+    <text x="230" y="218" fill="#8c8c8c" font-size="11" text-anchor="middle" class="mono">architect red</text>
     <text x="230" y="234" fill="#5c5c5c" font-size="11" text-anchor="middle">stubs + failing tests</text>
   </a>
   <a href="#implement-ticket">
     <circle cx="350" cy="170" r="9" fill="#93b893"/>
     <text x="350" y="200" fill="#cfcfcf" font-size="12" text-anchor="middle">implement-ticket</text>
-    <text x="350" y="218" fill="#8c8c8c" font-size="11" text-anchor="middle" class="mono">Implement #42</text>
+    <text x="350" y="218" fill="#8c8c8c" font-size="11" text-anchor="middle" class="mono">implement green</text>
     <text x="350" y="234" fill="#5c5c5c" font-size="11" text-anchor="middle">tests pass</text>
   </a>
   <a href="#refactor-ticket">
     <circle cx="470" cy="170" r="9" fill="#c9b27f"/>
     <text x="470" y="200" fill="#cfcfcf" font-size="12" text-anchor="middle">refactor-ticket</text>
-    <text x="470" y="218" fill="#8c8c8c" font-size="11" text-anchor="middle" class="mono">Refactor</text>
+    <text x="470" y="218" fill="#8c8c8c" font-size="11" text-anchor="middle" class="mono">refactor</text>
     <text x="470" y="234" fill="#5c5c5c" font-size="11" text-anchor="middle">clean code</text>
   </a>
   <a href="#unit-test-ticket">
     <circle cx="590" cy="170" r="9" fill="#c9b27f"/>
     <text x="590" y="200" fill="#cfcfcf" font-size="12" text-anchor="middle">unit-test-ticket</text>
-    <text x="590" y="218" fill="#8c8c8c" font-size="11" text-anchor="middle" class="mono">Tests #42</text>
+    <text x="590" y="218" fill="#8c8c8c" font-size="11" text-anchor="middle" class="mono">tidy and fold</text>
     <text x="590" y="234" fill="#5c5c5c" font-size="11" text-anchor="middle">fold the tests</text>
   </a>
   <a href="#pr-ticket">
@@ -773,7 +773,7 @@
   <li><strong>Ticket PR.</strong> The draft pull request a ticket's branch gets the moment it exists. Stations post their reports there. When a Spec line turns out wrong, the station proposes a change, and once you approve it posts a <code>Spec amendment</code> note on both the issue and the PR. The issue body itself never changes.</li>
   <li><strong>Acceptance file.</strong> One test file at the root of the test tree, named in the project's style, like <code>tests/test_acceptance.py</code> or <code>tests/acceptance.test.ts</code>. It holds this ticket's tests and nothing else, and it is the finish line for implement. <code>unit-test-ticket</code> moves its tests into the normal test files and deletes it, so <code>main</code> never carries one.</li>
 </ul>
-<p class="muted">An execute-ticket branch looks different. It opens its own ticket PR, then has one <code>Test #42</code> commit, one <code>Implement #42</code> commit per behaviour, and a <code>Refactor</code> commit. Then it pushes and hands the branch to <code>pr-ticket</code>. The issue closes when you merge.</p>
+<p class="muted">An execute-ticket branch looks different. It opens its own ticket PR, then has one <code>test: #42 red</code> commit, one <code>fix: #42 green</code> commit per behaviour, and a <code>refactor: #42 refactor</code> commit. Then it pushes and hands the branch to <code>pr-ticket</code>. The issue closes when you merge.</p>
 
 <!-- ============ GRILL ============ -->
 <h2 id="grill">What a grilling round looks like</h2>
@@ -881,7 +881,7 @@ grill me on whether we need a cache at all</pre>
   <dl>
     <dt>It does</dt><dd>Reads the ticket and the code around it and posts a "What I found" summary. Then it creates the branch and opens the draft ticket PR. Anything that has to be settled before code exists, like a PCR or ADR in the way, comes as one grill round. Then it works through the new functions one at a time, in the order the ticket's flow reaches them. It writes each one straight into its real source file, with name, typed parameters, return value, a docstring listing every error and edge case, and a body that only raises "not implemented". In chat it defends that shape in a few lines of prose and never pastes code, so you read the code in your own editor. Once every function is settled, it writes the acceptance file in one pass and runs it to check every test fails for the right reason.</dd>
     <dt>Stops for you</dt><dd>After "What I found", so you can correct it. After each function, until you say "ok" or ask for a change. Then at the unstaged diff. Nothing is committed until you approve.</dd>
-    <dt>Leaves behind</dt><dd>Branch <code>42-&lt;slug&gt;</code> with its draft PR, one commit <code>Architect #42: ...</code>, a <code>Red at ...</code> comment on the PR, and an ADR in <code>docs/adr/</code> for each design choice you argued over. <code>grill-docs</code> writes those as they settle.</dd>
+    <dt>Leaves behind</dt><dd>Branch <code>42-&lt;slug&gt;</code> with its draft PR, one commit <code>fix: #42 architect red</code>, a <code>Red at ...</code> comment on the PR, and an ADR in <code>docs/adr/</code> for each design choice you argued over. <code>grill-docs</code> writes those as they settle.</dd>
   </dl>
   <pre><span class="c"># from an up-to-date main</span>
 /architect-ticket 42
@@ -901,7 +901,7 @@ rename refresh_session to renew_session, keep the rest</pre>
   <dl>
     <dt>It does</dt><dd>Reads the ticket and the architect's diff, then loops: write code, run the acceptance file, read failures. It reports each pass as "pass 3: 2 of 6 still red". It runs only the acceptance file, never the whole suite. Old tests the ticket made out of date are refactor's problem.</dd>
     <dt>Stops for you</dt><dd>Only when something is wrong that isn't its call: a test that contradicts the ticket, a stub that can't do the job, or no progress after two passes.</dd>
-    <dt>Leaves behind</dt><dd>One pushed commit <code>Implement #42: ...</code> and a comment on the ticket PR, one summary line with the passing tests folded below it. If it stops early, the same kind of report goes on the PR, failing tests open and passing ones folded.</dd>
+    <dt>Leaves behind</dt><dd>One pushed commit <code>fix: #42 implement green</code> and a comment on the ticket PR, one summary line with the passing tests folded below it. If it stops early, the same kind of report goes on the PR, failing tests open and passing ones folded.</dd>
   </dl>
   <pre><span class="c"># on the ticket branch, in a fresh session</span>
 /implement-ticket</pre>
@@ -919,7 +919,7 @@ rename refresh_session to renew_session, keep the rest</pre>
       Updates <code>CONTEXT.md</code> and <code>README.md</code> if the branch changed something they describe.
     </dd>
     <dt>Stops for you</dt><dd>If a test is weaker than the ticket asked for, it asks before strengthening it. If you say the Spec line itself is wrong, it proposes an amendment instead. If a function's public or private status is unclear, or a test reaches into private code, it asks once, all together, before any code moves.</dd>
-    <dt>Leaves behind</dt><dd><code>Refactor: ...</code>, plus <code>Fix #42: ...</code> if implement broke something and <code>Tests #42: module halt</code> if it asked you about tests, all pushed. Its report tables go on the ticket PR. The issue stays open.</dd>
+    <dt>Leaves behind</dt><dd><code>refactor: #42 refactor</code>, plus <code>fix: #42 regression</code> if implement broke something and <code>test: #42 module halt</code> if it asked you about tests, all pushed. Its report tables go on the ticket PR as a <code>refactor-ticket note</code>, which <code>pr-ticket</code> counts as the review. The issue stays open.</dd>
   </dl>
   <pre><span class="c"># on the ticket branch, in a fresh session</span>
 /refactor-ticket</pre>
@@ -935,8 +935,8 @@ rename refresh_session to renew_session, keep the rest</pre>
       Tidies the touched modules' tests against its own test standards, and checks every test it writes can go red.
       Pushes, then comments on the ticket PR with how many tests moved, were rewritten or were dropped, and folds the per-test lines below.
     </dd>
-    <dt>Stops for you</dt><dd>Only if the branch isn't ready: no <code>Refactor:</code> commit yet, the acceptance file already folded, or a red suite. A new test that fails on the untouched code has found a bug. It deletes that test and lists it for the reviewer instead of fixing the code.</dd>
-    <dt>Leaves behind</dt><dd>One commit <code>Tests #42: tidy and fold</code>, and no acceptance file.</dd>
+    <dt>Stops for you</dt><dd>Only if the branch isn't ready: no <code>refactor: #42 refactor</code> commit yet, the acceptance file already folded, or a red suite. A new test that fails on the untouched code has found a bug. It deletes that test and lists it for the reviewer instead of fixing the code.</dd>
+    <dt>Leaves behind</dt><dd>One commit <code>test: #42 tidy and fold</code>, and no acceptance file.</dd>
   </dl>
   <pre><span class="c"># on the ticket branch, in a fresh session</span>
 /unit-test-ticket</pre>
@@ -968,7 +968,7 @@ this branch is ready, open the PR</pre>
   <dl>
     <dt>It does</dt><dd>Creates the branch and opens the draft ticket PR. Reads the ticket and the code it touches, then checks the label still holds. Covers each Behaviour line with a failing test, makes them pass one behaviour at a time, runs the existing tests near the files it changed, and cleans up against the same records as refactor.</dd>
     <dt>Stops for you</dt><dd>If the ticket turns out to need a decision: a public function changes, an ADR or PCR is needed or in the way, or a behaviour can't be tested. It names the reason and the route for the right label. Same escalations as implement otherwise. Every stop also goes on the ticket PR.</dd>
-    <dt>Leaves behind</dt><dd>A pushed branch, one <code>Test #42</code> commit, one <code>Implement #42</code> commit per behaviour, a <code>Refactor</code> commit, and a ticket PR <code>pr-ticket</code> has written up. With no review note yet, it stays a draft.</dd>
+    <dt>Leaves behind</dt><dd>A pushed branch, one <code>test: #42 red</code> commit, one <code>fix: #42 green</code> commit per behaviour, a <code>refactor: #42 refactor</code> commit, and a ticket PR <code>pr-ticket</code> has written up. With no review note yet, it stays a draft.</dd>
   </dl>
   <pre><span class="c"># from an up-to-date main</span>
 /execute-ticket 42

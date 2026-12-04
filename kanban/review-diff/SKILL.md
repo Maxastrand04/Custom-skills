@@ -26,7 +26,7 @@ Find the runner command for the whole suite. A repo with no suite is normal here
 The review reads committed work only, so the tree has to be clean first.
 
 - **Untracked files.** List them and ask the user, file by file, include or leave. Wait for every answer.
-- **Dirty tracked files**, plus every untracked file the user included, go in one commit: `WIP #<N>: work before review`. Leave files the user left alone, and name them in the note so `pr-ticket`'s clean-tree check doesn't surprise anyone.
+- **Dirty tracked files**, plus every untracked file the user included, go in one commit: `<type>: #<N> work before review`, where `<type>` is the ticket title's type, `feat` or `fix`. Leave files the user left alone, and name them in the note so `pr-ticket`'s clean-tree check doesn't surprise anyone.
 
 `HEAD` after this step is the **pre-review commit**. Keep its short hash for the note, since `git diff <pre-review>..HEAD` is everything the review changed.
 
@@ -74,7 +74,7 @@ Edit the code directly. Read every file in the review scope against three tiers,
 
 With no suite, make each fix anyway and list it in the note for the user to check.
 
-When every finding is fixed or recorded, commit the fixes, the adapted tests and any record together as `Review #<N>: smells and records`. An amended ADR adds `Amends ADR-NNNN: <why, one line>` to the body. A found ADR adds `Comment in <file> moved to ADR-NNNN`. No fixes means no commit.
+When every finding is fixed or recorded, commit the fixes, the adapted tests and any record together as `refactor: #<N> smells and records`. An amended ADR adds `Amends ADR-NNNN: <why, one line>` to the body. A found ADR adds `Comment in <file> moved to ADR-NNNN`. No fixes means no commit.
 
 **Completion criterion:** every file in the review scope read against the whole `docs/pcr/` and `docs/adr/` sets and every applicable baseline entry, each finding fixed or in Found, not fixed, the suite green or recorded as none, at most one commit.
 
@@ -92,7 +92,7 @@ No unintentional finding means go to step 8.
 
 Tell the user the drift fixes are in the working tree, name the files with `git diff --stat`, and ask them to review with `git diff`. Don't paste the diff into chat. Wait.
 
-- **Approved.** Commit as `Fix #<N>: spec drift`.
+- **Approved.** Commit as `fix: #<N> spec drift`.
 - **Changes asked for.** Make them, re-run the suite, and ask again.
 - **A fix rejected.** Revert it with its adapted tests, and put the finding in Found, not fixed with `user rejected fix`.
 
