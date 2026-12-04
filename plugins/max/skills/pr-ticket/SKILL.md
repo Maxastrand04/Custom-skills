@@ -21,7 +21,7 @@ Take the issue number from the arguments, or else from the branch name, which ca
 
 The base is `main` unless the arguments name another.
 
-Open or reuse the ticket PR per `ticket-pr.md`, and note whether it is a draft with `gh pr view <PR> --json isDraft`. When only a closed PR exists, leave it closed. Open a new draft and add a yellow item linking the closed one.
+Open or reuse the ticket PR per `ticket-pr.md`, and note whether it is a draft and keep its current body with `gh pr view <PR> --json isDraft,body`. A red or yellow item ticked there, `- [x] <item>`, stays ticked in step 3 if it comes back with the same text. When only a closed PR exists, leave it closed. Open a new draft and add a yellow item linking the closed one.
 
 **No ticket.** Write the PR from the diff and the commits alone. The Summary and every behaviour come from the code, in its own words, and the title follows `pr-shape.md` with a type and short title taken from what the diff does. Leave out the `Closes #<N>` line, and skip every `ticket-pr.md` step that needs the issue number. Add a yellow item: `No ticket linked, so nothing checked this branch against a spec.`
 
@@ -63,7 +63,7 @@ Closes #<N>
 ...
 ```
 
-Write Summary, Evidence, Merge danger and `For the reviewer` per `pr-shape.md`. Copy each reviewer item from its comment so it reads on its own, and sort it into its colour group.
+Write Summary, Evidence, Merge danger and `For the reviewer` per `pr-shape.md`. Copy each reviewer item from its comment so it reads on its own, and sort it into its colour group. Write each red and yellow item as an unticked checkbox, `- [ ] <item>`, unless the current body you kept in step 1 has the same text ticked, which keeps its `- [x]`. An item whose text changed comes back unticked, and an item this run doesn't produce drops out, ticked or not.
 
 Every body says where the review stands, in `For the reviewer`:
 
@@ -82,16 +82,16 @@ git push -u origin <branch>
 gh pr edit <PR> --title "<PR title>" --body-file <file>
 ```
 
-Then the colour groups in `For the reviewer` decide the PR's state:
+Then the unticked red and yellow items in `For the reviewer` decide the PR's state. A ticked item counts as dealt with.
 
-- **No red or yellow item.** Mark a draft ready with `gh pr ready <PR>`.
-- **Any red or yellow item.** The PR stays a draft. If it was already marked ready, turn it back with `gh pr ready <PR> --undo`. The user reads the items on GitHub and marks it ready once they're dealt with.
+- **No unticked red or yellow item.** Mark a draft ready with `gh pr ready <PR>`.
+- **Any unticked red or yellow item.** The PR stays a draft. If it was already marked ready, turn it back with `gh pr ready <PR> --undo`. The user deals with each item and ticks its box on GitHub, then marks the PR ready or reruns `pr-ticket`. Ticking a box runs nothing.
 
 Write the body to a temp file outside the repo, so nothing stray lands in the working tree. Never close the issue. `Closes #<N>` closes it on merge, and merging is the user's call.
 
 ## 5. Report
 
-Close with these lines and nothing after them. With no suite in the repo, the Suite line reads `none in repo`. The PR line adds `, marked ready`, or `, draft, <count> items to tackle` when red or yellow items kept it a draft. When the squash merge check failed, the Merge line says what else is allowed, such as `merge commits allowed, the prefix can miss main`. The Review line reads `current`, `stale` or `none`.
+Close with these lines and nothing after them. With no suite in the repo, the Suite line reads `none in repo`. The PR line adds `, marked ready`, or `, draft, <count> items to tackle` when unticked red or yellow items kept it a draft. When the squash merge check failed, the Merge line says what else is allowed, such as `merge commits allowed, the prefix can miss main`. The Review line reads `current`, `stale` or `none`.
 
 ```
 Branch    42-fix-expired-session, pushed
