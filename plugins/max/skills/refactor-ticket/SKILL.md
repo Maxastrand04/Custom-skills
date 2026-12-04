@@ -9,6 +9,15 @@ The first of the two sessions that make up the refactor leg of **red-green-refac
 
 **Refactor** means the behaviour is already right and only the shape changes. Before any edit, ask whether a caller would see a difference. If one would, it is not a refactor. A caller sees more than the signature. With enough callers, someone depends on every observable behaviour, such as the order of a returned list, an error message's text, a default value, or timing, so changing any of those is a behaviour change even when no signature moves. Steps 1 to 4 make the branch safe to refactor, step 5 is the refactor, and the rest records it. Wherever a step names no stop for the user, decide and act.
 
+**Orchestrated runs.** With the line `Option: orchestrated`, follow **Decision notes** in `../helper-skill/ticket-pr.md`, and read `implement-ticket`'s notes before step 2. These stops change:
+
+- **Step 2, spec findings.** Fix the tests to the ticket yourself and note it. A Spec line that is itself wrong is a hard stop. When a fixed test goes red, build the missing behaviour behind the settled interface until the acceptance file is green, then commit the tests and code together as `fix: #<N> spec gap`.
+- **Step 3, a regression fix that needs behaviour the ticket doesn't cover.** Choose the behaviour, fix it and note it. One that needs a signature change is a hard stop.
+- **Step 4, the module halt.** Apply your own recommendation to every item and note each. Making private a function that is public on the base branch, and deleting a test that is on the base branch, are hard stops, so halt with those items alone. A real bug found here goes in Found, not fixed, and in a note.
+- **Step 5.** Writing or amending an ADR is a hard stop. A found ADR is not.
+
+`unit-test-ticket` edits only tests, so write every code decision as `Decided, unchecked` and every test decision as plain `Decided`. Post the decisions note before step 8's review note. Without the line, run exactly as written.
+
 `code-standards.md`, `../unit-test-ticket/test-standards.md`, `../helper-skill/RECORD-FORMAT.md` and `../helper-skill/ticket-pr.md` resolve from this skill's directory. Never read a same-named file from the repo.
 
 Word every question and report per the `gloss-me` skill.

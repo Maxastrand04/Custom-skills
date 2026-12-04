@@ -36,6 +36,33 @@ Post every progress note, review note, finding, `For the reviewer` item and hand
 
 Branches started before this contract keep their earlier notes on the issue. When reading history, read both: `gh issue view <N> --comments` and `gh pr view <PR> --comments`.
 
+## Decision notes
+
+A station started with the line `Option: orchestrated` halts only on a hard stop. At every other point where it would ask the user or wait, it decides, writes the decision down, and carries on. Without that line, nothing in this section applies.
+
+**Hard stops.** The station halts here exactly as it would without the option:
+
+- a change to the Spec, or to a public interface already settled on the branch
+- adding or amending an ADR or PCR. A found ADR is not a hard stop.
+- deleting a test that exists on the base branch
+- getting stuck on the same point twice in one run, such as the same test failing with the same evidence two passes running
+
+Reversing something the user settled in the grill is a hard stop too. It always lands in the stubs, the acceptance tests or the records, so the stops above already catch it. A check that the station can start at all, such as a missing handoff, is no decision and still halts.
+
+**Read the earlier notes first.** Before its first edit, the station reads every ticket PR comment whose first line is `## <name> decisions`. It keeps each earlier decision it agrees with and writes nothing about it. It changes the code for each one it disagrees with, and writes an override line. An override is a decision, so it can't cross a hard stop. A decision outside what the station may edit, such as code for a station that edits only tests, stays as it is.
+
+**The note.** One comment per station run, posted on the ticket PR before the station's own report, and only when the station decided or overrode something:
+
+```md
+## <station> decisions
+
+- **Decided** <what, one line>. Why: <one line>.
+- **Decided, unchecked** <what, one line>. Why: <one line>.
+- **Overrode** <earlier station>: <the earlier decision>. Now: <what changed>. Why: <one line>.
+```
+
+Write `Decided, unchecked` when no later station can change what you decided. The station's own instructions say which of its decisions those are. Every override line and every unchecked decision becomes a yellow item on the PR. A plain `Decided` line doesn't, since a later station already kept it or overrode it.
+
 ## Current Spec
 
 The ticket's Spec, plus every amendment note on the issue, applied in the order they were posted. A note is any comment whose first line is a heading reading `Spec amendment`, at any level. Notes in older looks count the same as notes in the current look. Read the Spec this way wherever a skill says "the ticket", never the body alone.

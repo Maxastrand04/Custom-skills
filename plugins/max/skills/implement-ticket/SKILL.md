@@ -13,6 +13,13 @@ You are the green leg of red-green-refactor. `architect-ticket` committed the pu
 
 **Behind the signatures you have full freedom.** No implementation choice needs approval. `refactor-ticket` refactors what's behind the signatures afterwards, so don't polish here and don't ask permission.
 
+**Orchestrated runs.** With the line `Option: orchestrated`, follow **Decision notes** in `../helper-skill/ticket-pr.md`. Of the loop exits, a wrong contract, no progress and a blocking record stay halts, since each is a hard stop. The other two become decisions:
+
+- **A test is wrong.** Change it, as long as it still follows the Spec and the public interface after the change, and note it. A test the Spec itself makes wrong is a hard stop.
+- **You are weighing a decision.** Settle it in code and note it.
+
+`refactor-ticket` reads your notes next, so write every decision as plain `Decided`. Without the line, run exactly as written.
+
 ---
 
 ## Pin the work
@@ -59,7 +66,7 @@ Read it once, in full, before writing anything. Three things come out of it, and
 
 ### Loop exits
 
-These stop the loop and go to the user, because none is yours to fix:
+These stop the loop and go to the user, because none is yours to fix. An orchestrated run decides two of them, per **Orchestrated runs** above:
 
 - **The contract is wrong.** A signature can't express the behaviour, or two parts of it contradict each other. Say which stub and why. Do not fix it in code.
 - **A test is wrong.** It asserts something the ticket never asked for, or contradicts the docstring it sits under. Say which test and quote the conflict. Do not weaken it.

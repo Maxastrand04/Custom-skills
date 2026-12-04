@@ -9,6 +9,15 @@ The review for a branch however it was built: by hand, in an ordinary session, o
 
 **A smell or record fix never changes behaviour.** Before any such edit, ask whether a caller would see a difference. If one would, it is not a cleanup. A drift fix is the one edit here that changes behaviour, and it changes it only toward the ticket, with the user's approval. Wherever a step names no stop for the user, decide and act.
 
+**Orchestrated runs.** With the line `Option: orchestrated`, follow **Decision notes** in `../helper-skill/ticket-pr.md`, and read `execute-ticket`'s notes before step 3. An override that changes behaviour lands with the drift fixes, and any other override lands with step 5's fixes. These stops change:
+
+- **Step 2, untracked files.** Leave every one out of the commit and note them, since an unattended commit could sweep in a secret.
+- **Step 3, drift verdicts.** Judge each finding yourself. A finding you'd call intentional changes the Spec, which is a hard stop. Every other finding is unintentional, so note it and fix it in step 6.
+- **Step 5, records.** Loading `amend-pcr`, amending an ADR and writing a new ADR are hard stops. A found ADR is not.
+- **Step 7.** Commit the drift fixes without waiting, and note them.
+
+No station runs after you, so write every decision as `Decided, unchecked`. Post the decisions note before step 8's review note. Without the line, run exactly as written.
+
 `review-note.md` resolves from this skill's directory, and so do `../refactor-ticket/code-standards.md`, `../unit-test-ticket/test-standards.md` and `../helper-skill/RECORD-FORMAT.md`. Never read a same-named file from the repo.
 
 Word every question and report per the `gloss-me` skill.

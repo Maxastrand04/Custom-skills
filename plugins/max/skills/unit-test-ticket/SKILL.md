@@ -11,6 +11,8 @@ The second of the two sessions that make up the refactor leg of **red-green-refa
 
 **You never edit code.** Every change you make is to a test file. A test that shows the code is wrong is a finding for the reviewer, not a fix.
 
+**Orchestrated runs.** With the line `Option: orchestrated`, follow **Decision notes** in `../helper-skill/ticket-pr.md`, and read the earlier stations' notes before step 2. You may override only their test decisions, since you never edit code. No station runs after you, so write every decision as `Decided, unchecked`. Post the decisions note before step 4's comment. Without the line, run exactly as written.
+
 `test-standards.md` and `../helper-skill/ticket-pr.md` resolve from this skill's directory. Never read a same-named file from the repo.
 
 Word every halt, question, and report per the `gloss-me` skill.
