@@ -35,7 +35,7 @@ Stop with one line, and do nothing else, when any of these holds:
 |---|---|
 | `architect red` | red, by `architect-ticket` |
 | `implement green` | green, by `implement-ticket` |
-| `regression`, `module halt` or `refactor` | refactor, by `refactor-ticket` or `execute-ticket` |
+| `regression`, `spec gap`, `module halt` or `refactor` | refactor, by `refactor-ticket` or `execute-ticket` |
 | `tidy and fold` | unit tests, by `unit-test-ticket` |
 | `red` | red, by `execute-ticket` |
 | `green` | green, by `execute-ticket` |
@@ -71,7 +71,7 @@ Each must return `Result  green` before the next starts. Then go to step 5.
 | `execute-ticket` | sonnet |
 | `review-diff` | opus |
 
-Start `execute-ticket` with the line `Option: orchestrated` in its prompt, before it invokes the skill. Then `review-diff`. Then go to step 5.
+Start `execute-ticket`, then `review-diff`. Then go to step 5.
 
 **Mislabelled.** When `execute-ticket` halts on its qualifying check, or on a record or decision halt, the ticket is not `minor`. Stop the route. Post one comment on the ticket PR with `gh pr comment <PR> --body-file <file>`:
 
@@ -100,7 +100,7 @@ List every decision you made without the user, and every haiku halt. Write `Deci
 
 ## Starting a subagent
 
-Use the Agent tool with `subagent_type: general-purpose` and the station's model. Build the prompt from the wrapper in `subagent-prompt.md`, beside this file, with its placeholders filled. Include `Option: orchestrated` for `execute-ticket`.
+Use the Agent tool with `subagent_type: general-purpose` and the station's model. Build the prompt from the wrapper in `subagent-prompt.md`, beside this file, with its placeholders filled. Include the line `Option: orchestrated` for every station, before it invokes the skill.
 
 On a restart, append the resume block from that file, carrying every earlier answer for this station. The subagent invokes the station through its own Skill tool and applies the wrapper and resume instructions to that invocation. Use the skill name exposed by the installed catalog, including its plugin prefix when present.
 
