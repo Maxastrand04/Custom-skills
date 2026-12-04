@@ -94,11 +94,13 @@ Bookkeeping, once the acceptance file is green. It runs no tests. In order:
 1. **Commit** on the branch, as a separate commit from the architect's.
 
    ```
-   Implement #<N>: <ticket title>
+   <type>: #<N> implement green
 
    Green.
    Issue: #<N>
    ```
+
+   `<type>` is the ticket title's type, `feat` or `fix`.
 
 2. **Push** with `git push`.
 3. **Comment on the ticket PR** with `gh pr comment <PR> --body-file <file>`, the file written outside the repo. The first line matches the architect's red comment. Don't close the issue.

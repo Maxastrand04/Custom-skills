@@ -23,7 +23,7 @@ The diff is `git diff main...HEAD`, three-dot, on that branch. Substitute the ba
 
 Halt unless all three hold, naming the one that failed:
 
-- **Refactored.** `git log main..HEAD` has a commit whose subject starts `Refactor:`. If not, say to run `$max:refactor-ticket` first.
+- **Refactored.** `git log main..HEAD` has a commit whose subject is `refactor: #<N> refactor`. If not, say to run `$max:refactor-ticket` first.
 - **Not yet folded.** The diff adds exactly one acceptance file. If it adds none, the fold already ran, so say so and stop.
 - **Green.** The whole suite passes. If not, say `$max:refactor-ticket` left it red and hand the failing tests back.
 
@@ -44,7 +44,7 @@ The rules are the **Test rules** in `test-standards.md`. A Project Convention Re
 
 ## 3. Run and commit
 
-Run the whole suite. The code hasn't moved, so red means a test edit is wrong. Fix the test. On green, commit as `Tests #<N>: tidy and fold`, then push with `git push`, so step 4's comment points at commits the ticket PR shows.
+Run the whole suite. The code hasn't moved, so red means a test edit is wrong. Fix the test. On green, commit as `test: #<N> tidy and fold`, then push with `git push`, so step 4's comment points at commits the ticket PR shows.
 
 ## 4. Comment on the ticket PR
 
@@ -62,7 +62,7 @@ Tests at <short hash>, <moved> moved, <rewritten> rewritten, <dropped> dropped
 </details>
 ```
 
-The short hash is the `Tests #<N>` commit. Every acceptance test gets one line in the fold, and the three counts add up to the number of lines. Rewritten counts the tests step 2 rewrote through the public interface. Moved counts the ones that moved as written. `pr-ticket` reads each test's new file from these lines.
+The short hash is the `test: #<N> tidy and fold` commit. Every acceptance test gets one line in the fold, and the three counts add up to the number of lines. Rewritten counts the tests step 2 rewrote through the public interface. Moved counts the ones that moved as written. `pr-ticket` reads each test's new file from these lines.
 
 A fold is a `<details>` block GitHub shows closed, with only its `<summary>` label visible. Keep the blank line after the `<summary>` line and before `</details>`, or GitHub won't render the list inside.
 

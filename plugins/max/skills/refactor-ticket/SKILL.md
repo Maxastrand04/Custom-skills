@@ -57,7 +57,7 @@ With their go-ahead, fix the tests and run the acceptance file:
 Run the whole suite. `implement-ticket` ran only the acceptance file, so this is the first time the ticket meets every test written before it. Every red test outside the acceptance file is one of two things, and the acceptance file tells them apart:
 
 - **Stale.** An acceptance test asserts the contrary. **The newest requirement is the truth**, so rewrite the old test to it, or delete it where the acceptance test now covers the same thing. No approval needed; the ticket already decided this when the user filed it.
-- **A regression.** No acceptance test contradicts it, so the ticket never asked for this behaviour to change and the implementer broke it. Fix it inline when the fix stays behind the settled interface, no signature touched. A regression fix is not a refactor, so commit it on its own as `Fix #<N>: <what broke>`. Stop and ask when the fix would need a signature change or a behaviour the ticket doesn't cover. That is a contract problem, and taking it back through `$max:architect-ticket` is the user's call.
+- **A regression.** No acceptance test contradicts it, so the ticket never asked for this behaviour to change and the implementer broke it. Fix it inline when the fix stays behind the settled interface, no signature touched. A regression fix is not a refactor, so commit it on its own as `fix: #<N> regression`. Stop and ask when the fix would need a signature change or a behaviour the ticket doesn't cover. That is a contract problem, and taking it back through `$max:architect-ticket` is the user's call.
 
 **Completion criterion:** the whole suite is green, and every test that was red has a Reconciled row naming it stale or a regression.
 
@@ -75,7 +75,7 @@ Give each a recommendation. A function gets public or private with the reason. A
 
 Nothing listed means no question, so go to step 5. Otherwise print the list as one table, `Item | Kind | Recommendation`, capped like the step 8 tables, ask, and wait.
 
-With the answers, apply every test change, break check each rewrite per `test-standards.md`, and run the whole suite. No code has moved since step 3, so red means a rewrite is wrong or found a real bug. Fix a wrong rewrite; take a real bug to the user. On green, commit as `Tests #<N>: module halt`.
+With the answers, apply every test change, break check each rewrite per `test-standards.md`, and run the whole suite. No code has moved since step 3, so red means a rewrite is wrong or found a real bug. Fix a wrong rewrite; take a real bug to the user. On green, commit as `test: #<N> module halt`.
 
 **Completion criterion:** every listed item has the user's answer applied, every rewrite observed red in its break check, the suite green, one commit. Or nothing was listed.
 
@@ -112,10 +112,10 @@ Judge both against the whole branch diff, not just your refactor edits.
 
 Run the whole suite:
 
-- **All green.** Commit the refactor, the docs, and any record together as one commit on the branch, so the refactor stays separately readable from the rest of the branch. Subject: `Refactor: <ticket title>`. An amended ADR adds one line under the body, `Amends ADR-0003: <why, one line>`, since the file carries no history. A found ADR adds `Comment in <file> moved to ADR-NNNN`. Then push with `git push`, so step 8's comment points at commits the ticket PR shows.
+- **All green.** Commit the refactor, the docs, and any record together as one commit on the branch, so the refactor stays separately readable from the rest of the branch. Subject: `refactor: #<N> refactor`. An amended ADR adds one line under the body, `Amends ADR-0003: <why, one line>`, since the file carries no history. A found ADR adds `Comment in <file> moved to ADR-NNNN`. Then push with `git push`, so step 8's comment points at commits the ticket PR shows.
 - **Back to red.** The break is yours, and code that turned a test red was not a refactor. Fix or revert it, then re-run.
 
-**Completion criterion:** suite green, one `Refactor:` commit on the branch, pushed.
+**Completion criterion:** suite green, one `refactor: #<N> refactor` commit on the branch, pushed.
 
 ## 8. Report
 
@@ -181,7 +181,7 @@ Every test change from step 4.
 |---|---|---|
 | discount shown per line | `test_discount_rate` | added rate assertion, user approved |
 
-Post the eight tables on the ticket PR as one comment with `gh pr comment <PR> --body-file <file>`, written to a temp file outside the repo. Then close in chat with five lines and one line handing off: ``Next, run `$max:unit-test-ticket` in a fresh session.`` Nothing follows them except `gloss-me`'s footer. A new term in a table gets its gloss in a `gloss-me` block before that table.
+Post the eight tables on the ticket PR as one comment with `gh pr comment <PR> --body-file <file>`, written to a temp file outside the repo. The comment's first line is `## refactor-ticket note`, exactly, so `pr-ticket` reads it as the branch's review note. `pr-ticket` turns each Found, not fixed row into an item for the reviewer. Then close in chat with five lines and one line handing off: ``Next, run `$max:unit-test-ticket` in a fresh session.`` Nothing follows them except `gloss-me`'s footer. A new term in a table gets its gloss in a `gloss-me` block before that table.
 
 The five lines:
 
@@ -193,4 +193,4 @@ Commits  fix b0c1d2e, halt c9d8e7f, refactor a1b2c3d, pushed
 Tests    suite green, 2 reconciled, 2 changed at module halt
 ```
 
-**Completion criterion:** one ticket PR comment holding the eight tables, then the five lines and the handoff in chat.
+**Completion criterion:** one ticket PR comment under the `## refactor-ticket note` heading holding the eight tables, then the five lines and the handoff in chat.

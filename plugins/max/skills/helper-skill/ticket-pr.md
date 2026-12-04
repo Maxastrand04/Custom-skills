@@ -15,7 +15,7 @@ gh pr list --head <branch> --state all --json number,state,url
 - **A closed PR, none open or merged.** Ask the user whether to reopen it with `gh pr reopen <PR>` or start fresh with a new draft below. Wait for the answer.
 - **No PR.** Open one:
 
-  1. If `git rev-list --count <base>..HEAD` is `0`, GitHub refuses a PR, so make an empty start commit: `git commit --allow-empty -m "Start #<N>: <ticket title>" -m "Issue: #<N>"`.
+  1. If `git rev-list --count <base>..HEAD` is `0`, GitHub refuses a PR, so make an empty start commit: `git commit --allow-empty -m "chore: #<N> start" -m "Issue: #<N>"`.
   2. `git push -u origin <branch>`.
   3. `gh pr create --draft --base <base> --title "<ticket title>" --body-file <file>`, with the body below, written to a temp file outside the repo.
   4. Link the ticket back: `gh issue comment <N> --body "Ticket PR: <PR URL>"`.
