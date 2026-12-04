@@ -13,8 +13,7 @@ Every `../` path resolves from this skill's directory. Never search the repo for
 
 **Orchestrated runs.** `tdd-ticket` starts this skill in a subagent with the line `Option: orchestrated`. With that line, four things change, and nothing else:
 
-- Follow **Decision notes** in `../helper-skill/ticket-pr.md`. The qualifying check halts exactly as written, at every step. Of the loop exits, a needed decision that needs no record becomes a decision: settle it in code and note it. The rest stay halts. `review-diff` reads your notes next, so write every decision as plain `Decided`, and post the note before step 7.
-
+- Follow **Decision notes** in `../helper-skill/ticket-pr.md`. The qualifying check halts exactly as written, at every step. Of the loop exits, a decision that needs no record is yours, so settle it in code and note it. The rest stay halts. `review-diff` reads your notes next, so write every decision as plain `Decided`, and post the note before step 7.
 - Skip step 6. Don't push for `pr-ticket` and don't invoke it. Push the branch with `git push -u origin <branch>` and go to step 7.
 - Word every halt without naming a skill or a command. The orchestrator decides the route, so `/architect-ticket <N>` and the like stay out of the halt text, on the ticket PR too.
 - End with step 7's three lines, without `pr-ticket`'s report, then the result block the orchestrator's prompt defines.
