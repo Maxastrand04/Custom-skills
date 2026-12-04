@@ -83,7 +83,7 @@ A Project Convention Record. A binding convention that holds across the whole pr
 _Avoid_: standard, style guide, project rule, config
 
 **Review note**:
-The comment `review-diff` leaves on the **Ticket PR** when it finishes reviewing a branch. Holds the pre-review commit, the drift verdicts, the fixes, the reconciled tests, the records written, and what was found but not fixed. Its first line, `## review-diff note`, is how `pr-ticket` finds it and says in the PR body that a review covers the branch. Shape in `kanban/review-diff/review-note.md`.
+The comment a reviewing station leaves on the **Ticket PR** when it finishes: `review-diff`'s on the minor route, `refactor-ticket`'s on the medium and major routes. Each opens with a heading naming its station, such as `## review-diff note`, which is how `pr-ticket` finds it and says in the PR body that a review covers the branch. What either found but didn't fix becomes a reviewer item. Later `test:`, `docs:` or `chore:` commits leave the note current; any other commit makes it stale. review-diff's shape is in `kanban/review-diff/review-note.md`.
 _Avoid_: review summary, review comment, QA report
 
 **Record format**:
