@@ -51,12 +51,20 @@ The three stations `architect-ticket`, `implement-ticket` and `refactor-ticket`,
 _Avoid_: review stage, QA pass, cleanup pass
 
 **Orchestrator**:
-The `tdd-ticket` session for one **Ticket**. It reads the effort label, runs `architect-ticket` itself with the user on `medium` and `major`, then starts each later station in a fresh subagent that invokes the station through its own Skill tool. The orchestrator passes the wrapper and resume answers without reading or copying the station's instructions. When a subagent halts, the orchestrator answers from what the grill settled and starts the next fresh subagent, or raises an **Escalation**. It may settle implementation details and change an **Acceptance test** that still follows the **Spec** and the **Public interface**. Changing the **Spec**, the **Public interface**, an **ADR** or a **PCR** is never its call. On `major` it decides nothing the grill left open. It refuses `trivial`, unlabelled, question, and merged tickets. Claude Code only.
+The `tdd-ticket` session for one **Ticket**. It reads the effort label, runs `architect-ticket` itself with the user on `medium` and `major`, then starts each later station in a fresh subagent that invokes the station through its own Skill tool, with the line `Option: orchestrated` so it halts only on a **Hard stop** and leaves a **Decision note** for the rest. The orchestrator passes the wrapper and resume answers without reading or copying the station's instructions. When a subagent halts, the orchestrator answers from what the grill settled and starts the next fresh subagent, or raises an **Escalation**. It may settle implementation details and change an **Acceptance test** that still follows the **Spec** and the **Public interface**. Changing the **Spec**, the **Public interface**, an **ADR** or a **PCR** is never its call. On `major` it decides nothing the grill left open. It refuses `trivial`, unlabelled, question, and merged tickets. Claude Code only.
 _Avoid_: router, architect session, driver
 
 **Escalation**:
 The **Orchestrator** stopping to ask the user in its own chat. Never a PR comment, never a new session. Raised on every level for a change to the **Spec**, the **Public interface**, an **ADR** or a **PCR**, on `major` for any halt the grill's context doesn't answer, and on any level when a subagent halts twice on the same point.
 _Avoid_: handoff, halt note, ping
+
+**Hard stop**:
+A point where a station started with `Option: orchestrated` still halts: a change to the **Spec** or a settled **Public interface**, adding or amending an **ADR** or **PCR** other than a **Found ADR**, deleting a test that exists on the base branch, or getting stuck on the same point twice. Every other point the station would have asked about, it decides. The contract is in `kanban/pr-ticket/ticket-pr.md`.
+_Avoid_: blocker, gate, escalation (that is the **Orchestrator**'s move, not the station's)
+
+**Decision note**:
+A `## <station> decisions` comment on the **Ticket PR**, listing what an orchestrated station decided instead of halting, and why. The next station reads every earlier note, keeps what it agrees with silently, and changes the code and writes an override line for what it doesn't. A decision no later station can change is written `Decided, unchecked`. `pr-ticket` turns every override line and every unchecked decision into a yellow reviewer item.
+_Avoid_: decision log, halt note, ADR (a decision note binds nothing past the branch)
 
 **Red branch**:
 What `architect-ticket` leaves behind and the only handoff between it and `implement-ticket`: a committed branch carrying the **Public interface** as stubs in the real source files, the **Acceptance tests** written against those stubs, and every one of those tests observed failing. It replaced the plan file, because a signature and a failing test carry the contract exactly where prose could only describe it. `implement-ticket` reads the **Ticket** plus `git diff main...HEAD` and needs nothing else.
