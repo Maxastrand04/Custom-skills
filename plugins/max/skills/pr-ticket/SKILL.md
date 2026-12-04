@@ -38,8 +38,8 @@ Keep the suite's pass count for Evidence. Run the squash merge check from `pr-sh
 - **The commits.** `git log <base>..HEAD --format='%h %s%n%b'`. A commit body that records a decision, such as an `Amends ADR-` line, says what was settled.
 - **The diff.** `git diff <base>...HEAD`, read in full, so the Summary describes the code and not the commit messages.
 - **The tests.** Find the tests that turned green on this branch, as `pr-shape.md`'s Evidence says. Then compare every test file the diff adds or moves with where and how the repo's other tests live. A test file off the project's convention, such as a per-ticket acceptance file left beside the module tests, is a yellow reviewer item.
-- **The review note.** A comment on the issue or the ticket PR that reports a review of this branch, such as one opening with a heading that names a review, or a GitHub review on the PR. Read them with `gh issue view <N> --json comments`, `gh pr view <PR> --json comments,reviews`. Take the newest. If the newest commit on the branch, `git log -1 --format=%cI`, is later than the note's `createdAt`, the note no longer covers `HEAD`. Compare them as times, not strings, since git prints a local offset and GitHub prints UTC.
-- **Reviewer items.** Every `For the reviewer` line in the issue and ticket PR comments, plus the note's findings left unfixed. Add one line per amendment note, naming the Spec lines it changed and linking the note. An item about code outside the ticket's scope that the change breaks moves to Blast radius instead.
+- **The review note.** A comment on the issue or the ticket PR whose first line is a review station's heading, `## <skill name> note`, or a GitHub review on the PR. Read them with `gh issue view <N> --json comments`, `gh pr view <PR> --json comments,reviews`. Take the newest. Then list the commits made after its `createdAt` with `git log <base>..HEAD --format='%h %cI %s'`. Compare them as times, not strings, since git prints a local offset and GitHub prints UTC. The **skip list** is the types `test`, `docs` and `chore`, with or without a scope, as in `test:` or `docs(readme):`. A later commit whose subject opens with a skip-list type leaves the note current, since it changes no code behaviour. Any other later commit, typed or not, means the note no longer covers `HEAD`.
+- **Reviewer items.** Every `For the reviewer` line in the issue and ticket PR comments, plus one yellow item per row in the note's `Found, not fixed` table. Add one line per amendment note, naming the Spec lines it changed and linking the note. An item about code outside the ticket's scope that the change breaks moves to Blast radius instead.
 
 ## 3. Write the body
 
@@ -67,8 +67,8 @@ Write Summary, Evidence, Merge danger and `For the reviewer` per `pr-shape.md`. 
 
 Every body says where the review stands, in `For the reviewer`:
 
-- **A note that covers `HEAD`.** A green item linking it.
-- **A note older than the newest commit.** A yellow item: `The review note at <link> predates <short sha>, so the later commits went unreviewed.`
+- **A note that covers `HEAD`.** A green item linking it. When skip-list commits came after it, add a green item: `Commits after the review note left it current: <short sha> <subject>, ...`.
+- **A note older than a commit off the skip list.** A yellow item: `The review note at <link> predates <short sha>, so the later commits went unreviewed.`, naming the oldest such commit.
 - **No note.** A yellow item: `No review note on this branch.`
 
 **Don't wait for approval.** Once the body is written, go straight to step 4. The user reads the body on the PR, and the PR is the review.
