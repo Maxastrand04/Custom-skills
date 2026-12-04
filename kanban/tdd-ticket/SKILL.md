@@ -29,15 +29,18 @@ Stop with one line, and do nothing else, when any of these holds:
 
 **Branch.** `<N>-<slug>`, per the ticket's `## Branch` section, or the current branch when the user named it or it already carries the number. Base is the repo's default branch unless the user names one.
 
-**Rerun guard.** If the branch exists and carries commits beyond its `Start #<N>` commit, stop. Name the last leg reached from the newest commit subject it carries, then stop:
+**Rerun guard.** If the branch exists and carries commits beyond its `chore: #<N> start` commit, stop. Every station commit's subject is `<type>: #<N> <leg words>`. Name the last leg reached from the leg words of the newest commit, ignoring the type, then stop:
 
-| Subject | Last leg |
+| Leg words | Last leg |
 |---|---|
-| `Architect #<N>` | red, by `architect-ticket` |
-| `Implement #<N>` | green, by `implement-ticket` |
-| `Refactor:` or `Fix #<N>` | refactor, by `refactor-ticket` or `review-diff` |
-| `Tests #<N>: tidy and fold` | unit tests, by `unit-test-ticket` |
-| `Test #<N>` | red, by `execute-ticket` |
+| `architect red` | red, by `architect-ticket` |
+| `implement green` | green, by `implement-ticket` |
+| `regression`, `module halt` or `refactor` | refactor, by `refactor-ticket` or `execute-ticket` |
+| `tidy and fold` | unit tests, by `unit-test-ticket` |
+| `red` | red, by `execute-ticket` |
+| `green` | green, by `execute-ticket` |
+| `work before review`, `smells and records` or `spec drift` | review, by `review-diff` |
+| anything else | an unknown leg |
 
 > #<N>'s branch already reached <leg>. tdd-ticket doesn't resume an interrupted run.
 

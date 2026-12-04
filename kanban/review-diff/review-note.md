@@ -4,7 +4,7 @@ Shared contract. The shape of the note `review-diff` leaves on the ticket PR, an
 
 ## Finding it
 
-The note's first line is always `## review-diff note`, exactly. A comment starting with that line is a review note, and no other comment starts with it. When a branch has more than one, the newest is the current one.
+The note's first line is always `## review-diff note`, exactly. A comment starting with that line is a review note, and no other comment starts with it. `refactor-ticket` posts its tables under `## refactor-ticket note`, and `pr-ticket` counts that as a review note too. When a branch has more than one, the newest is the current one.
 
 ## Template
 

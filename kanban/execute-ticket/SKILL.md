@@ -67,7 +67,7 @@ A Behaviour line no automated test can reach is the qualifying-check halt, never
 Commit the tests:
 
 ```
-Test #<N>: <ticket title>
+test: #<N> red
 
 Red.
 Issue: #<N>
@@ -82,10 +82,12 @@ Implement behind the tests, one behaviour at a time. Run the tests you wrote, no
 Commit each time a behaviour's test goes green and stays green, so the PR reads as one commit per behaviour:
 
 ```
-Implement #<N>: <behaviour, in the ticket's words>
+<type>: #<N> green
 
 Issue: #<N>
 ```
+
+`<type>` is the ticket title's type, `feat` or `fix`. The subject stays the same for every behaviour.
 
 Once every test you wrote is green, run the **neighbouring tests**, meaning every existing test that reaches a file you changed. Grep the test tree for each changed file's import path and exported symbols. A regression is yours to fix before moving on.
 
@@ -108,7 +110,7 @@ Shape only, never behaviour. Behaviour includes what callers can observe behind 
 Re-run the tests from step 3 plus the neighbouring tests. Back to red means the edit changed behaviour, so revert it. Then commit once:
 
 ```
-Refactor: <ticket title>
+refactor: #<N> refactor
 
 Issue: #<N>
 ```
@@ -121,7 +123,7 @@ Update `CONTEXT.md` if the branch shifted a domain term and the file exists, and
 
 ## 6. Hand off to pr-ticket
 
-`git push -u origin <branch>`, then invoke the `pr-ticket` skill with the issue number as its argument. It writes the PR body from the branch, marks the PR ready or leaves it a draft, and returns its report. It reads your `Test #<N>:` commit as the red commit and the amendment notes from the comments, so post nothing extra for it. If it halts, pass the halt on word for word and stop.
+`git push -u origin <branch>`, then invoke the `pr-ticket` skill with the issue number as its argument. It writes the PR body from the branch, marks the PR ready or leaves it a draft, and returns its report. It reads your `test: #<N> red` commit as the red commit and the amendment notes from the comments, so post nothing extra for it. If it halts, pass the halt on word for word and stop.
 
 Do not close the issue. `Closes #<N>` closes it on merge, and merging is the review.
 
