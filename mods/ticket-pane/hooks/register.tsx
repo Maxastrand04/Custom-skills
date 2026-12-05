@@ -467,20 +467,16 @@ async function readPr($: Engine): Promise<TicketPr | undefined> {
     return {
       url: String(url),
       checks: checksOf(statusCheckRollup ?? []),
-      commentHeads: (comments ?? []).map((c: { body?: string }) => String(c?.body ?? '').split('\n')[0].trim()),
+      commentHeads: (comments ?? []).map((c: { body?: string }) => String(c?.body ?? '').split('\n')[0]),
     }
   } catch {
     return undefined
   }
 }
 
-/**
- * Reads the shown ticket's commits and PR, keeping the last of each a read fails on, and ends a by-hand run whose station landed.
- * Reads only on the shown ticket's branch, since `git log` and `gh pr view` read the current branch.
- */
-async function readTicketProgress($: Engine, pane: Pane, branch: string | undefined): Promise<void> {
-  const isOwnBranch = findTicket(undefined, branch) === pane.shown!.number
-  const [subjects, pr] = await Promise.all([isOwnBranch ? readSubjects($) : undefined, isOwnBranch ? readPr($) : undefined])
+/** Reads the shown ticket's commits and PR, keeping the last of each a read fails on, and ends a by-hand run whose station landed. */
+async function readTicketProgress($: Engine, pane: Pane): Promise<void> {
+  const [subjects, pr] = await Promise.all([readSubjects($), readPr($)])
   if (subjects) pane.subjects = subjects
   if (pr) pane.pr = pr
   if (pane.run?.kind === 'by-hand' && marks(pane, pane.run.station) > (pane.marksAtStart ?? 0)) pane.run = undefined
