@@ -5,6 +5,11 @@ the orchestrator needs lives here, a test command for another kind of project
 included. Never add one to a repo's .claude/settings.json for it. See ADR-0018.
 """
 
+# Folders a station reads beside the project, passed as `--add-dir`, `~` as
+# written. Installed skills sit outside it, and a skill reads its siblings'
+# files through them. No path-scoped Read rule matches there, so a folder it is.
+ADDED_DIRS = ("~/.claude/skills",)
+
 ALLOWED_TOOLS = (
     # Skills and pr-ticket's fresh subagent.
     "Skill", "Agent",
