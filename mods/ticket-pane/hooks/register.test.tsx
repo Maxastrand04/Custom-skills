@@ -446,6 +446,10 @@ test('readProgress has not started before any station finishes', () => {
   expect(readProgress({ ...MEDIUM, subjects: ['chore: #5 start'] }).hasStarted).toBe(false)
 })
 
+test('readProgress has not started a minor ticket on its start commit', () => {
+  expect(readProgress({ number: 6, level: 'minor', subjects: ['chore: #6 start'] }).hasStarted).toBe(false)
+})
+
 test('readProgress has started once the first station commits', () => {
   expect(readProgress({ ...MEDIUM, subjects: ['feat: #5 architect red'] }).hasStarted).toBe(true)
 })
@@ -1064,6 +1068,16 @@ test('a station note on the ticket PR marks it done', async ($, on) => {
   await ui.unmount()
 })
 
+test('a station note heading with leading space marks it done', async ($, on) => {
+  const { w, ready } = await open($, on, 6)
+  w.subjects = ['feat: #6 green', 'test: #6 red']
+  w.pr = { url: PR_URL, comments: ['  ## review-diff note'] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: 'review-diff  done' })).toBeDefined()
+  await ui.unmount()
+})
+
 test('a station note heading below the first line of a comment does not count', async ($, on) => {
   const { w, ready } = await open($, on, 6)
   w.subjects = ['feat: #6 green', 'test: #6 red']
@@ -1071,6 +1085,16 @@ test('a station note heading below the first line of a comment does not count', 
   await ready()
   const ui = await mount($, 'terminal')
   expect(await ui.find({ type: 'Text', text: 'review-diff  next' })).toBeDefined()
+  await ui.unmount()
+})
+
+test("the progress view shows no PR link on another ticket's branch", async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = ['feat: #5 architect red']
+  w.branch = '6-small-fix'
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Link' })).toBeUndefined()
   await ui.unmount()
 })
 

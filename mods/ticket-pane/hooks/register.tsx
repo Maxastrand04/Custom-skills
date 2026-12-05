@@ -79,7 +79,7 @@ export const LEG_WORDS: Readonly<Record<string, readonly string[]>> = {
   'implement-ticket': ['implement green'],
   'refactor-ticket': ['refactor', 'regression', 'spec gap', 'module halt'],
   'unit-test-ticket': ['tidy and fold'],
-  'execute-ticket': ['start', 'red', 'green', 'refactor'],
+  'execute-ticket': ['red', 'green', 'refactor'],
   'review-diff': ['work before review', 'smells and records', 'spec drift'],
 }
 
@@ -401,7 +401,7 @@ function progressOf(pane: Pane): Progress {
 function marks(pane: Pane, station: string): number {
   const legs = legsOf(pane.shown!.number, pane.subjects ?? [])
   const commits = legs.filter(l => l !== undefined && (LEG_WORDS[station] ?? []).includes(l)).length
-  const notes = (pane.pr?.commentHeads ?? []).filter(h => h.trim() === `## ${station} note`).length
+  const notes = (pane.pr?.commentHeads ?? []).filter(h => h === `## ${station} note`).length
   return commits + notes
 }
 
@@ -467,16 +467,20 @@ async function readPr($: Engine): Promise<TicketPr | undefined> {
     return {
       url: String(url),
       checks: checksOf(statusCheckRollup ?? []),
-      commentHeads: (comments ?? []).map((c: { body?: string }) => String(c?.body ?? '').split('\n')[0]),
+      commentHeads: (comments ?? []).map((c: { body?: string }) => String(c?.body ?? '').split('\n')[0].trim()),
     }
   } catch {
     return undefined
   }
 }
 
-/** Reads the shown ticket's commits and PR, keeping the last of each a read fails on, and ends a by-hand run whose station landed. */
-async function readTicketProgress($: Engine, pane: Pane): Promise<void> {
-  const [subjects, pr] = await Promise.all([readSubjects($), readPr($)])
+/**
+ * Reads the shown ticket's commits and PR, keeping the last of each a read fails on, and ends a by-hand run whose station landed.
+ * Reads the PR only on the shown ticket's branch, since `gh pr view` reads the current branch's PR.
+ */
+async function readTicketProgress($: Engine, pane: Pane, branch: string | undefined): Promise<void> {
+  const isOwnBranch = findTicket(undefined, branch) === pane.shown!.number
+  const [subjects, pr] = await Promise.all([readSubjects($), isOwnBranch ? readPr($) : undefined])
   if (subjects) pane.subjects = subjects
   if (pr) pane.pr = pr
   if (pane.run?.kind === 'by-hand' && marks(pane, pane.run.station) > (pane.marksAtStart ?? 0)) pane.run = undefined
@@ -517,7 +521,7 @@ async function followBranch($: Engine, pane: Pane): Promise<void> {
     // A failed fetch leaves the branch unseen, so the next check retries it.
     else if (await load($, pane, n, branch)) pane.branchSeen = branch
   }
-  await readTicketProgress($, pane)
+  await readTicketProgress($, pane, branch)
   await show($, pane)
 }
 
@@ -536,7 +540,7 @@ async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand
   const isRead = await load($, pane, n, branch)
   if (!pane.shown) return toast($, { kind: 'unreachable', number: n })
   pane.branchSeen = branch
-  await readTicketProgress($, pane)
+  await readTicketProgress($, pane, branch)
 
   const opened = await show($, pane)
   pane.timer ??= $.clock.every(BRANCH_CHECK_MS, () => void followBranch($, pane).catch(() => undefined))
@@ -602,7 +606,7 @@ function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane):
  * ticket and adds a line saying GitHub couldn't be reached.
  *
  * Progress. On the same 5-second tick it reads the subjects of the branch's
- * commits not on its base, and the ticket PR with
+ * commits not on its base, and, on the shown ticket's own branch, the ticket PR with
  * `gh pr view --json url,statusCheckRollup,comments`, and passes them to
  * `readProgress` with the shown ticket's number and level and the session's
  * run. A read that fails keeps the last progress. The pane draws
