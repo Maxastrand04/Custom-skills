@@ -23,16 +23,6 @@ A change is breaking when code outside this repo, calling its public interface, 
 
 Internal changes never count, however large. A renamed private function or a reshaped module isn't breaking, and a repo that publishes nothing has no breaking changes. When you can't tell whether a name is public, mark it breaking and name it in Blast radius. A wrong `!` costs a major bump. A missing one ships a break as a minor update.
 
-### Squash merge
-
-The prefix only reaches main if the repo squash-merges with the PR title as the subject. Check it with:
-
-```
-gh api repos/{owner}/{repo} --jq '[.allow_merge_commit, .allow_rebase_merge, .squash_merge_commit_title]'
-```
-
-Anything but `[false,false,"PR_TITLE"]` lets a merge reach main without the prefix. Say so in the report, and never change the repo settings yourself.
-
 ## Body
 
 ```markdown
