@@ -79,7 +79,7 @@ export const LEG_WORDS: Readonly<Record<string, readonly string[]>> = {
   'implement-ticket': ['implement green'],
   'refactor-ticket': ['refactor', 'regression', 'spec gap', 'module halt'],
   'unit-test-ticket': ['tidy and fold'],
-  'execute-ticket': ['start', 'red', 'green', 'refactor'],
+  'execute-ticket': ['red', 'green', 'refactor'],
   'review-diff': ['work before review', 'smells and records', 'spec drift'],
 }
 
@@ -401,7 +401,7 @@ function progressOf(pane: Pane): Progress {
 function marks(pane: Pane, station: string): number {
   const legs = legsOf(pane.shown!.number, pane.subjects ?? [])
   const commits = legs.filter(l => l !== undefined && (LEG_WORDS[station] ?? []).includes(l)).length
-  const notes = (pane.pr?.commentHeads ?? []).filter(h => h.trim() === `## ${station} note`).length
+  const notes = (pane.pr?.commentHeads ?? []).filter(h => h === `## ${station} note`).length
   return commits + notes
 }
 
@@ -517,7 +517,7 @@ async function followBranch($: Engine, pane: Pane): Promise<void> {
     // A failed fetch leaves the branch unseen, so the next check retries it.
     else if (await load($, pane, n, branch)) pane.branchSeen = branch
   }
-  await readTicketProgress($, pane)
+  await readTicketProgress($, pane, branch)
   await show($, pane)
 }
 
@@ -536,7 +536,7 @@ async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand
   const isRead = await load($, pane, n, branch)
   if (!pane.shown) return toast($, { kind: 'unreachable', number: n })
   pane.branchSeen = branch
-  await readTicketProgress($, pane)
+  await readTicketProgress($, pane, branch)
 
   const opened = await show($, pane)
   pane.timer ??= $.clock.every(BRANCH_CHECK_MS, () => void followBranch($, pane).catch(() => undefined))
@@ -601,8 +601,8 @@ function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane):
  * shown ticket with an off-branch line. A `gh` that fails keeps the shown
  * ticket and adds a line saying GitHub couldn't be reached.
  *
- * Progress. On the same 5-second tick it reads the subjects of the branch's
- * commits not on its base, and the ticket PR with
+ * Progress. On the same 5-second tick, on the shown ticket's own branch, it
+ * reads the subjects of the branch's commits not on its base, and the ticket PR with
  * `gh pr view --json url,statusCheckRollup,comments`, and passes them to
  * `readProgress` with the shown ticket's number and level and the session's
  * run. A read that fails keeps the last progress. The pane draws
