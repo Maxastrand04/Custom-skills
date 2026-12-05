@@ -43,7 +43,6 @@ REPORT = "\n".join([
     "Suite     green, 3 tests",
     "Title     feat: Add widgets",
     f"PR        {PR_URL}, marked ready",
-    "Merge     squash with PR title",
     "Review    current",
     "Reviewer  none",
 ])

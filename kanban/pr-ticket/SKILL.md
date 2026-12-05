@@ -33,7 +33,7 @@ Halt unless both checks hold, naming the one that failed:
 - **Committed.** `git status --porcelain` is empty. Never commit someone else's leftovers to make it so.
 - **Green.** The whole suite passes. If not, say which tests fail and stop. With no suite in the repo, record that for Evidence and carry on.
 
-Keep the suite's pass count for Evidence. Run the squash merge check from `pr-shape.md` and keep its result for the report. It never halts.
+Keep the suite's pass count for Evidence.
 
 ## 2. Read the branch
 
@@ -94,14 +94,13 @@ Write the body to a temp file outside the repo, so nothing stray lands in the wo
 
 ## 5. Report
 
-Close with these lines and nothing after them. With no suite in the repo, the Suite line reads `none in repo`. The PR line adds `, marked ready`, or `, draft, <count> items to tackle` when unticked red or yellow items kept it a draft. When the squash merge check failed, the Merge line says what else is allowed, such as `merge commits allowed, the prefix can miss main`. The Review line reads `current`, `stale` or `none`.
+Close with these lines and nothing after them. With no suite in the repo, the Suite line reads `none in repo`. The PR line adds `, marked ready`, or `, draft, <count> items to tackle` when unticked red or yellow items kept it a draft. The Review line reads `current`, `stale` or `none`.
 
 ```
 Branch    42-fix-expired-session, pushed
 Suite     green, 214 tests
 Title     feat: (3.2) Add OAuth login
 PR        https://github.com/owner/repo/pull/57
-Merge     squash with PR title
 Review    none
 Reviewer  2 items
 ```
