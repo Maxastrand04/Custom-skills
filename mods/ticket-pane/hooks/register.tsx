@@ -52,6 +52,194 @@ export function findTicket(
   return undefined
 }
 
+/** A ticket's effort, from its `effort:<level>` label. */
+export type Level = 'minor' | 'medium' | 'major'
+
+/**
+ * Each level's route: the stations a ticket at that level runs, in order,
+ * named as their skills are. `medium` and `major` start with architect-ticket,
+ * the grill `tdd-ticket` runs before its orchestrator, since its `architect red`
+ * commit is the first a station makes on the branch.
+ */
+export const ROUTES: Readonly<Record<Level, readonly string[]>> = {
+  minor: ['execute-ticket', 'review-diff', 'pr-ticket'],
+  medium: ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
+  major: ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
+}
+
+/**
+ * The leg words each station's commits carry, per PCR-0001: a subject
+ * `<type>: #<N> <leg words>`, any type, counts as that station's commit,
+ * whoever made it. `refactor` is on two stations; it names the one on the
+ * ticket's route, and with no level, refactor-ticket when an
+ * `implement green` commit is on the branch, else execute-ticket.
+ */
+export const LEG_WORDS: Readonly<Record<string, readonly string[]>> = {
+  'architect-ticket': ['architect red'],
+  'implement-ticket': ['implement green'],
+  'refactor-ticket': ['refactor', 'regression', 'spec gap', 'module halt'],
+  'unit-test-ticket': ['tidy and fold'],
+  'execute-ticket': ['start', 'red', 'green', 'refactor'],
+  'review-diff': ['work before review', 'smells and records', 'spec drift'],
+}
+
+/**
+ * Where a station stands. `waiting on CI` and `failed` go only to the
+ * station that made the PR's head commit, while its checks run or after
+ * one fails; it is `done` once they pass.
+ */
+export type StationState = 'done' | 'running' | 'next' | 'waiting on CI' | 'failed' | 'not started'
+
+/** The ticket PR as one poll read it. */
+export type TicketPr = {
+  /** The PR's web URL. */
+  url: string
+  /**
+   * The head commit's checks together: `pending` while any runs, `failing`
+   * once any failed and none runs, `passing` when all passed. Undefined when
+   * the head commit has no checks.
+   */
+  checks?: 'pending' | 'passing' | 'failing'
+  /** The first line of every comment on the PR, oldest first. */
+  commentHeads: readonly string[]
+}
+
+/**
+ * What this session knows that git and GitHub don't. Undefined when this
+ * session started no station, or after an orchestrator run exited 0.
+ * - `orchestrator`, `isAlive` true: an `orchestrator.py run` started in this
+ *   session is still going. False: it exited with any other code.
+ * - `by-hand`: this session started `station` through its skill, and no
+ *   commit or note for it has landed since. The trigger watcher drops it
+ *   when one lands.
+ */
+export type SessionRun =
+  | { kind: 'orchestrator'; isAlive: boolean }
+  | { kind: 'by-hand'; station: string }
+
+/** One poll's reading, everything `readProgress` works from. */
+export type ProgressInput = {
+  /** The ticket's issue number; only subjects naming `#<number>` count. */
+  number: number
+  /** The ticket's level; undefined when it has no effort label. */
+  level?: Level
+  /** The subject of every commit on the branch and not on its base, newest first. */
+  subjects: readonly string[]
+  /** The ticket PR; undefined when none exists. */
+  pr?: TicketPr
+  run?: SessionRun
+}
+
+/** The progress view's content, as `readProgress` works it out. */
+export type Progress = {
+  /** Every station on the route, in route order. With no level, only the stations finished, in the order their first commit or note landed. */
+  stations: readonly { name: string; state: StationState }[]
+  /** The ticket PR's URL; undefined when none exists. */
+  prUrl?: string
+  /** True when the ticket has no effort label. */
+  isLabelMissing: boolean
+  /** True when the session's orchestrator run exited with anything but 0. */
+  hasOrchestratorStopped: boolean
+  /** True once any station is finished; the pane switches to this view then. */
+  hasStarted: boolean
+}
+
+/**
+ * The progress reader: every station's state from one poll.
+ *
+ * A station is finished when one of its commits is on the branch, or the PR
+ * has a comment whose first line is `## <station> note`. A finished station
+ * is `done`, save the one whose commit is the newest subject, which shows the
+ * PR's `checks`: `waiting on CI` for `pending`, `failed` for `failing`,
+ * `done` for `passing` or no checks. With no PR every finished station is `done`.
+ *
+ * The first unfinished station after the last finished one is `running`
+ * while `run` is a live orchestrator, and the station after it `next`.
+ * A `by-hand` run makes its station `running` and the station after it
+ * `next`. With no run, a stopped orchestrator, or a run elsewhere, the first
+ * unfinished station after the last finished one is `next`. Every other
+ * unfinished station is `not started`.
+ *
+ * With no level there is no route: it lists the finished stations only,
+ * none `running` or `next`.
+ *
+ * Pure: it reads nothing and raises nothing.
+ *
+ * @param input one poll's reading
+ * @returns the view's content
+ */
+export function readProgress(input: ProgressInput): Progress {
+  const { level, run, pr } = input
+  const route = level ? ROUTES[level] : undefined
+  const legs = legsOf(input.number, input.subjects)
+  const hasGreen = legs.includes('implement green')
+  const onRoute = (s: string) => (route ? route.includes(s) : true)
+  // shortcut: a subject naming two stations' leg words outside `refactor` picks the first in LEG_WORDS order.
+  const stationOf = (leg: string | undefined) => {
+    if (leg === undefined) return undefined
+    const all = Object.keys(LEG_WORDS).filter(s => LEG_WORDS[s].includes(leg) && onRoute(s))
+    if (route || all.length < 2) return all[0]
+    return hasGreen ? 'refactor-ticket' : 'execute-ticket'
+  }
+
+  const finished: string[] = []
+  for (const leg of [...legs].reverse()) {
+    const s = stationOf(leg)
+    if (s && !finished.includes(s)) finished.push(s)
+  }
+  for (const head of pr?.commentHeads ?? []) {
+    const s = /^## (\S+) note\s*$/.exec(head)?.[1]
+    if (s && isStation(s) && onRoute(s) && !finished.includes(s)) finished.push(s)
+  }
+
+  const head = stationOf(legs[0])
+  const finishedState = (s: string): StationState => {
+    if (s !== head || !pr) return 'done'
+    return pr.checks === 'pending' ? 'waiting on CI' : pr.checks === 'failing' ? 'failed' : 'done'
+  }
+
+  const names = route ?? finished
+  const last = Math.max(-1, ...names.map((s, i) => (finished.includes(s) ? i : -1)))
+  let running = -1
+  let next = last + 1
+  if (route && run?.kind === 'orchestrator' && run.isAlive) [running, next] = [last + 1, last + 2]
+  if (route && run?.kind === 'by-hand') {
+    const i = route.indexOf(run.station)
+    if (i >= 0 && !finished.includes(run.station)) [running, next] = [i, i + 1]
+  }
+  if (!route) next = -1
+
+  return {
+    stations: names.map((name, i) => ({
+      name,
+      state: finished.includes(name)
+        ? finishedState(name)
+        : i === running
+          ? 'running'
+          : i === next
+            ? 'next'
+            : 'not started',
+    })),
+    prUrl: pr?.url,
+    isLabelMissing: !level,
+    hasOrchestratorStopped: run?.kind === 'orchestrator' && !run.isAlive,
+    hasStarted: finished.length > 0,
+  }
+}
+
+/** True when `name` is a station on any route in ROUTES. */
+function isStation(name: string): boolean {
+  return Object.values(ROUTES).some(r => r.includes(name))
+}
+
+/** Each subject's leg words when it reads `<type>: #<number> <leg words>`, else undefined; same order. */
+function legsOf(number: number, subjects: readonly string[]): (string | undefined)[] {
+  return subjects.map(subject => {
+    const m = /^\w+(?:\([^)]*\))?!?: #(\d+) (.+)$/.exec(subject.trim())
+    return m && Number(m[1]) === number ? m[2].trim() : undefined
+  })
+}
+
 /** The ticket the pane shows, and the two notes that can sit above it. */
 export type ShownTicket = {
   /** The issue number, always above 0. */
@@ -60,6 +248,12 @@ export type ShownTicket = {
   title: string
   /** The issue's body as GitHub gives it, Markdown, `''` when empty. */
   body: string
+  /**
+   * The level from the issue's first label reading `effort:minor`,
+   * `effort:medium` or `effort:major`, in the order GitHub lists them;
+   * undefined when it has none. Any other `effort:` label is ignored.
+   */
+  level?: Level
   /** The current branch when it carries no ticket number, else undefined. */
   offBranch?: string
   /** True while the last `gh` read of this ticket failed. */
@@ -101,6 +295,52 @@ export function TicketView(
   )
 }
 
+/**
+ * The progress view: the pane's body while it shows progress, drawn with
+ * the surface's own elements, the pane's title still `Ticket #<number>`.
+ *
+ * Top to bottom, every line only when it applies:
+ * 1. `Couldn't reach GitHub. Showing the last copy.`, when `ticket.isUnreachable`.
+ * 2. `Off its branch: on <offBranch>.`, when `ticket.offBranch` is set.
+ * 3. The ticket's title, bold, in a `Text`.
+ * 4. `No effort label, so only finished stations show.`, when
+ *    `progress.isLabelMissing`.
+ * 5. `The orchestrator stopped.`, when `progress.hasOrchestratorStopped`.
+ * 6. One `Text` per station, in `progress.stations` order, reading
+ *    `<station>  <state>`, dim when `not started`.
+ * 7. A `Link` to `progress.prUrl` labelled `PR`, when it is set.
+ *
+ * It draws the same on every surface, reads nothing and raises nothing.
+ *
+ * @param elements the surface's elements, as `$.ui.resolve(e)` returns them
+ * @param ticket the ticket the pane shows
+ * @param progress what `readProgress` gave for it
+ * @returns the pane's body
+ */
+export function ProgressView(
+  elements: Elements[RenderSurface],
+  ticket: ShownTicket,
+  progress: Progress,
+): RenderElement {
+  const { Box, Text, Link } = elements
+  return (
+    <Box flexDirection="column">
+      {ticket.isUnreachable && <Text>Couldn't reach GitHub. Showing the last copy.</Text>}
+      {ticket.offBranch !== undefined && <Text>{`Off its branch: on ${ticket.offBranch}.`}</Text>}
+      <Text bold>{ticket.title}</Text>
+      {progress.isLabelMissing && <Text>No effort label, so only finished stations show.</Text>}
+      {progress.hasOrchestratorStopped && <Text>The orchestrator stopped.</Text>}
+      {progress.stations.map(s => (
+        <Text key={s.name} dimColor={s.state === 'not started'}>{`${s.name}  ${s.state}`}</Text>
+      ))}
+      {progress.prUrl !== undefined && <Link href={progress.prUrl}>PR</Link>}
+    </Box>
+  )
+}
+
+/** The key that flips the pane between the ticket view and the progress view. */
+export const FLIP_KEY = 'v'
+
 /** Why a trigger opened no pane. */
 export type CantOpen =
   /** `findTicket` gave no number. */
@@ -140,6 +380,33 @@ type Pane = {
   shown?: ShownTicket
   branchSeen?: string
   timer?: { cancel: () => void }
+  /** The last good reads for the shown ticket; a failed read keeps the one before. */
+  subjects?: readonly string[]
+  pr?: TicketPr
+  run?: SessionRun
+  /** The orchestrator's background task id, while `run` is a live orchestrator. */
+  taskId?: string
+  /** For a `by-hand` run, how many commits and notes its station had when it started. */
+  marksAtStart?: number
+  /** The view the person flipped to; undefined follows `hasStarted`. */
+  view?: 'ticket' | 'progress'
+}
+
+function progressOf(pane: Pane): Progress {
+  const { number, level } = pane.shown!
+  return readProgress({ number, level, subjects: pane.subjects ?? [], pr: pane.pr, run: pane.run })
+}
+
+/** How many of the shown ticket's commits and notes name `station`. */
+function marks(pane: Pane, station: string): number {
+  const legs = legsOf(pane.shown!.number, pane.subjects ?? [])
+  const commits = legs.filter(l => l !== undefined && (LEG_WORDS[station] ?? []).includes(l)).length
+  const notes = (pane.pr?.commentHeads ?? []).filter(h => h.trim() === `## ${station} note`).length
+  return commits + notes
+}
+
+function forget(pane: Pane): void {
+  pane.subjects = pane.pr = pane.run = pane.taskId = pane.marksAtStart = pane.view = undefined
 }
 
 const BRANCH_CHECK_MS = 5000
@@ -149,22 +416,79 @@ async function currentBranch($: Engine): Promise<string | undefined> {
   return (ran?.exitCode === 0 && ran.stdout.trim()) || undefined
 }
 
-async function readIssue($: Engine, n: number): Promise<{ title: string; body: string } | undefined> {
-  const ran = await $.process.run(['gh', 'issue', 'view', String(n), '--json', 'title,body']).catch(() => undefined)
+async function readIssue(
+  $: Engine,
+  n: number,
+): Promise<{ title: string; body: string; level?: Level } | undefined> {
+  const ran = await $.process
+    .run(['gh', 'issue', 'view', String(n), '--json', 'title,body,labels'])
+    .catch(() => undefined)
   if (ran?.exitCode !== 0) return undefined
   try {
-    const { title, body } = JSON.parse(ran.stdout)
-    return { title: String(title ?? ''), body: String(body ?? '') }
+    const { title, body, labels } = JSON.parse(ran.stdout)
+    const level = (labels ?? [])
+      .map((l: { name?: string }) => /^effort:(minor|medium|major)$/.exec(String(l?.name))?.[1])
+      .find(Boolean) as Level | undefined
+    return { title: String(title ?? ''), body: String(body ?? ''), level }
   } catch {
     return undefined
   }
 }
 
+async function readSubjects($: Engine): Promise<string[] | undefined> {
+  // shortcut: the base is always `main`; read the PR's baseRefName if tickets branch off anything else.
+  const ran = await $.process.run(['git', 'log', '--format=%s', 'main..HEAD']).catch(() => undefined)
+  if (ran?.exitCode !== 0) return undefined
+  return ran.stdout.split('\n').filter(s => s.trim())
+}
+
+type Check = { status?: string; conclusion?: string; state?: string }
+
+function checksOf(rollup: Check[]): TicketPr['checks'] {
+  if (!rollup.length) return undefined
+  const isRunning = (c: Check) =>
+    c.state !== undefined ? ['PENDING', 'EXPECTED'].includes(c.state) : c.status !== 'COMPLETED'
+  const isFailed = (c: Check) =>
+    c.state !== undefined
+      ? ['FAILURE', 'ERROR'].includes(c.state)
+      : ['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(c.conclusion ?? '')
+  if (rollup.some(isRunning)) return 'pending'
+  return rollup.some(isFailed) ? 'failing' : 'passing'
+}
+
+/** The ticket PR, undefined when `gh` fails, which is also how it answers when there is none. */
+async function readPr($: Engine): Promise<TicketPr | undefined> {
+  const ran = await $.process
+    .run(['gh', 'pr', 'view', '--json', 'url,statusCheckRollup,comments'])
+    .catch(() => undefined)
+  if (ran?.exitCode !== 0) return undefined
+  try {
+    const { url, statusCheckRollup, comments } = JSON.parse(ran.stdout)
+    return {
+      url: String(url),
+      checks: checksOf(statusCheckRollup ?? []),
+      commentHeads: (comments ?? []).map((c: { body?: string }) => String(c?.body ?? '').split('\n')[0]),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** Reads the shown ticket's commits and PR, keeping the last of each a read fails on, and ends a by-hand run whose station landed. */
+async function readTicketProgress($: Engine, pane: Pane): Promise<void> {
+  const [subjects, pr] = await Promise.all([readSubjects($), readPr($)])
+  if (subjects) pane.subjects = subjects
+  if (pr) pane.pr = pr
+  if (pane.run?.kind === 'by-hand' && marks(pane, pane.run.station) > (pane.marksAtStart ?? 0)) pane.run = undefined
+}
+
 // Opening an id already open retitles it and redraws it from `pane.shown`.
 async function show($: Engine, pane: Pane): Promise<{ isPlaced: boolean; reason?: string }> {
-  return $.ui
+  const opened = await $.ui
     .open({ id: PANE_ID, title: `Ticket #${pane.shown!.number}` })
     .catch((err: unknown) => ({ isPlaced: false, reason: String(err) }))
+  await Promise.resolve($.ui.invalidate('ui.render')).catch(() => undefined)
+  return opened
 }
 
 function offBranchOf(branch: string | undefined): string | undefined {
@@ -174,23 +498,26 @@ function offBranchOf(branch: string | undefined): string | undefined {
 /** Reads ticket `n` into `pane.shown`, or marks the shown one unreachable; true when GitHub answered. */
 async function load($: Engine, pane: Pane, n: number, branch: string | undefined): Promise<boolean> {
   const issue = await readIssue($, n)
-  if (issue) pane.shown = { number: n, ...issue, isUnreachable: false, offBranch: offBranchOf(branch) }
-  else if (pane.shown) pane.shown = { ...pane.shown, isUnreachable: true }
+  if (issue) {
+    if (pane.shown?.number !== n) forget(pane)
+    pane.shown = { number: n, ...issue, isUnreachable: false, offBranch: offBranchOf(branch) }
+  } else if (pane.shown) pane.shown = { ...pane.shown, isUnreachable: true }
   return issue !== undefined
 }
 
 async function followBranch($: Engine, pane: Pane): Promise<void> {
   if (!pane.shown) return
   const branch = await currentBranch($)
-  if (branch === pane.branchSeen) return
-  const n = findTicket(undefined, branch)
-  if (n === undefined || n === pane.shown.number) pane.shown = { ...pane.shown, offBranch: offBranchOf(branch) }
-  // A failed fetch leaves the branch unseen, so the next check retries it.
-  else if (!(await load($, pane, n, branch))) {
-    await show($, pane)
-    return
+  if (branch !== pane.branchSeen) {
+    const n = findTicket(undefined, branch)
+    if (n === undefined || n === pane.shown.number) {
+      pane.shown = { ...pane.shown, offBranch: offBranchOf(branch) }
+      pane.branchSeen = branch
+    }
+    // A failed fetch leaves the branch unseen, so the next check retries it.
+    else if (await load($, pane, n, branch)) pane.branchSeen = branch
   }
-  pane.branchSeen = branch
+  await readTicketProgress($, pane)
   await show($, pane)
 }
 
@@ -209,6 +536,7 @@ async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand
   const isRead = await load($, pane, n, branch)
   if (!pane.shown) return toast($, { kind: 'unreachable', number: n })
   pane.branchSeen = branch
+  await readTicketProgress($, pane)
 
   const opened = await show($, pane)
   pane.timer ??= $.clock.every(BRANCH_CHECK_MS, () => void followBranch($, pane).catch(() => undefined))
@@ -220,6 +548,28 @@ function stop(pane: Pane): void {
   pane.timer?.cancel()
   pane.timer = undefined
   pane.shown = undefined
+  forget(pane)
+}
+
+/** The pane's body: the view the person flipped to, else progress once started, with the flip button below. */
+function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane): RenderElement {
+  const elements = $.ui.resolve(e)
+  const { Box, Button } = elements
+  const progress = progressOf(pane)
+  const view = pane.view ?? (progress.hasStarted ? 'progress' : 'ticket')
+  const label = view === 'progress' ? 'Show ticket' : 'Show progress'
+  const flip = () => {
+    pane.view = view === 'progress' ? 'ticket' : 'progress'
+    void show($, pane).catch(() => undefined)
+  }
+  return (
+    <Box flexDirection="column">
+      {view === 'progress' ? ProgressView(elements, pane.shown!, progress) : TicketView(elements, pane.shown!)}
+      <Button key={label} hotkey={FLIP_KEY} onPress={flip}>
+        {label}
+      </Button>
+    </Box>
+  )
 }
 
 /**
@@ -237,8 +587,9 @@ function stop(pane: Pane): void {
  * branch from `git branch --show-current` (undefined outside a repo or on a
  * detached HEAD). Then:
  * - No number: a toast says no ticket was found, and no pane opens.
- * - A number: it reads the issue with `gh issue view <n> --json title,body`
- *   and opens PANE_ID, or reuses it when already open, on that ticket.
+ * - A number: it reads the issue with `gh issue view <n> --json title,body,labels`,
+ *   taking the ticket's `level` from the labels, and opens PANE_ID, or reuses
+ *   it when already open, on that ticket.
  *   An open the surface does not place (`isPlaced: false`) shows a toast
  *   naming the reason and pointing at `/ticket`. A `gh` that fails with no
  *   ticket shown yet opens no pane and shows a toast instead.
@@ -249,6 +600,31 @@ function stop(pane: Pane): void {
  * number swaps the pane to that ticket, and a branch with no number keeps the
  * shown ticket with an off-branch line. A `gh` that fails keeps the shown
  * ticket and adds a line saying GitHub couldn't be reached.
+ *
+ * Progress. On the same 5-second tick it reads the subjects of the branch's
+ * commits not on its base, and the ticket PR with
+ * `gh pr view --json url,statusCheckRollup,comments`, and passes them to
+ * `readProgress` with the shown ticket's number and level and the session's
+ * run. A read that fails keeps the last progress. The pane draws
+ * `TicketView` until `hasStarted` first turns true for the shown ticket, then
+ * switches to `ProgressView` once; it opens a ticket already started on
+ * `ProgressView`. Below either body sits one `Button` with hotkey FLIP_KEY,
+ * labelled `Show progress` or `Show ticket`, that flips to the other view
+ * at any time, started or not; after a flip the pane stays where the person
+ * put it until the shown ticket changes.
+ *
+ * The session's run, for the shown ticket only:
+ * - A Bash call whose command runs `orchestrator.py run <n>` with
+ *   `run_in_background` sets `{ kind: 'orchestrator', isAlive: true }` once
+ *   its result gives a background task id. The task's notification, a
+ *   `prompt.submit` with origin `task-notification` naming that id in a
+ *   `<task-id>` tag, ends it: `exit code 0` in its text clears the run, any
+ *   other code sets `isAlive: false`. A foreground run is not watched.
+ * - `skill.prompt` for a station on any route in ROUTES, with an argument
+ *   `findTicket` reads as the shown ticket, sets `{ kind: 'by-hand', station }`.
+ *   A tick that finds a commit or note for that station it didn't find when
+ *   the skill started clears it.
+ * A newer run replaces an older one.
  *
  * The pane closes only when the person closes it or on `session.end` with
  * reason `clear`. It raises nothing to the engine: every failure is a toast
@@ -265,15 +641,42 @@ export const register: Register = on => {
   on('command.run', { command: COMMAND }, async ($, e) => ({ text: await trigger($, pane, e.args, true) }))
 
   on('skill.prompt', async ($, e, next) => {
-    if (TRIGGER_SKILLS.includes(e.skill.split(':').at(-1)!)) {
+    const name = e.skill.split(':').at(-1)!
+    if (TRIGGER_SKILLS.includes(name)) {
       const ref = /^ARGUMENTS:(.*)$/m.exec(e.text)?.[1]
       await trigger($, pane, ref, false).catch(() => undefined)
+      if (isStation(name) && pane.shown && findTicket(ref, undefined) === pane.shown.number) {
+        pane.run = { kind: 'by-hand', station: name }
+        pane.marksAtStart = marks(pane, name)
+        pane.taskId = undefined
+      }
+    }
+    return next(e)
+  })
+
+  on('tool.call', async ($, e: any, next) => {
+    const out: any = await next(e)
+    const n = /orchestrator\.py["']?\s+run\s+["']?(\d+)/.exec(String(e.command ?? ''))?.[1]
+    const taskId = out?.result?.backgroundTaskId
+    if (e.tool === 'Bash' && e.run_in_background && taskId && pane.shown && Number(n) === pane.shown.number) {
+      pane.run = { kind: 'orchestrator', isAlive: true }
+      pane.taskId = String(taskId)
+    }
+    return out
+  })
+
+  on('prompt.submit', async ($, e: any, next) => {
+    const text = String(e.text ?? '')
+    if (e.origin?.kind === 'task-notification' && pane.taskId && text.includes(`<task-id>${pane.taskId}</task-id>`)) {
+      const code = /exit code (\d+)/.exec(text)?.[1]
+      pane.run = code === '0' ? undefined : { kind: 'orchestrator', isAlive: false }
+      pane.taskId = undefined
     }
     return next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e, next) =>
-    pane.shown ? TicketView($.ui.resolve(e), pane.shown) : next(e),
+    pane.shown ? body($, e, pane) : next(e),
   )
 
   on('ui.close', async ($, e, next) => {
