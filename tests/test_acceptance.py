@@ -166,6 +166,9 @@ json.dump(w, open(path, "w"))
 def git(*args):
     subprocess.run(["git", *args], check=True, capture_output=True)
 
+if action.get("branch"):
+    git("checkout", "-q", "-b", action["branch"])
+    git("commit", "-q", "--allow-empty", "-m", f"chore: #{n} start")
 commits = action.get("commits", [{"subject": s} for s in default_commits[station]])
 for i, c in enumerate(commits):
     files = c.get("files", {f".fake/{station}-{calls}-{i}.txt": c["subject"]})
@@ -176,7 +179,7 @@ for i, c in enumerate(commits):
         git("rm", "-q", name)
     git("add", "-A")
     git("commit", "-q", "-m", c["subject"])
-if commits and action.get("push", True):
+if (commits or action.get("branch")) and action.get("push", True):
     git("push", "-q", "origin", "HEAD")
 
 result = action.get("result", "green")
@@ -462,6 +465,13 @@ class RunRouteTests(unittest.TestCase):
         self.assertEqual([s for s, _ in self.w.stations()],
                          ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"])
 
+    def test_minor_passes_when_execute_opens_the_branch(self):
+        """A minor ticket with no branch yet passes when execute-ticket opens it."""
+        self.w.script("execute-ticket", {"branch": BRANCH})
+        outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual((outcome.status, self.w.stations()), ("done", [
+            ("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")]))
+
     def test_minor_runs_execute_then_review_then_pr(self):
         """Minor runs execute-ticket, review-diff and pr-ticket, each on its own model."""
         self.w.branch()
@@ -497,6 +507,18 @@ class RunRouteTests(unittest.TestCase):
         self.w.red_branch()
         orc.run(N, BRANCH, "major")
         self.assertTrue(all({"-p", "--print"} & set(c["argv"]) for c in self.w.claude_calls()))
+
+    def test_every_station_is_told_its_result_block(self):
+        """Every station's prompt spells out the result block it must end with."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all("Result    green | halt" in c["prompt"] for c in self.w.claude_calls()))
+
+    def test_every_station_is_told_never_to_wait(self):
+        """Every station's prompt tells it to halt instead of asking."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all("Never ask and never wait" in c["prompt"] for c in self.w.claude_calls()))
 
     def test_posts_nothing_on_github(self):
         """The run itself makes no comment, edit or state change on GitHub."""

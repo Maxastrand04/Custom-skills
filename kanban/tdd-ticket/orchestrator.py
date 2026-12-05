@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 ROUTES = {
     "medium": [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
@@ -28,6 +30,7 @@ CI_POLL_SECONDS = 30
 USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
          "       orchestrator.py run <issue> <branch> <level> "
          "[--resume <station> <step> <model>] [--answer <text>]...")
+PROMPT_FILE = Path(__file__).with_name("subagent-prompt.md")
 BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Guess", "Options")
 
 # Per station: (leg words it must write, leg words it may write).
@@ -35,7 +38,7 @@ STATION_LEGS = {
     "implement-ticket": ({"implement green"}, {"implement green"}),
     "refactor-ticket": ({"refactor"}, {"refactor", "regression", "spec gap", "module halt"}),
     "unit-test-ticket": ({"tidy and fold"}, {"tidy and fold"}),
-    "execute-ticket": ({"red", "green"}, {"red", "green", "refactor"}),
+    "execute-ticket": ({"red", "green"}, {"start", "red", "green", "refactor"}),
     "review-diff": (set(), {"work before review", "smells and records", "spec drift"}),
 }
 RECORD_WRITERS = {"refactor-ticket", "review-diff", "execute-ticket"}
@@ -127,9 +130,21 @@ def _open_pr(branch):
     return prs[0] if prs else None
 
 
+def _default_branch():
+    """The repo's default branch name and "", or "" and the failed `gh` call's error line."""
+    proc = _gh("repo", "view", "--json", "defaultBranchRef")
+    if proc.returncode:
+        return "", f"gh repo view failed: {_first_line(proc.stderr)}"
+    return json.loads(proc.stdout)["defaultBranchRef"]["name"], ""
+
+
 def _fetch_head(branch):
     _git("fetch", "-q", "origin")
-    return _git("rev-parse", f"origin/{branch}").stdout.strip()
+    proc = _git("rev-parse", "--verify", "-q", f"origin/{branch}")
+    if proc.returncode == 0:
+        return proc.stdout.strip()
+    # A minor ticket's branch doesn't exist until execute-ticket opens it from the default branch.
+    return _git("rev-parse", f"origin/{_default_branch()[0]}").stdout.strip()
 
 
 def _session(model, prompt):
@@ -145,18 +160,17 @@ def _session(model, prompt):
 
 
 def _prompt(station, issue, branch, step, answers):
-    lines = [
-        f"Invoke the `{station}` skill through the Skill tool for ticket #{issue} "
-        f"on branch `{branch}` in the current directory.",
-        "Option: orchestrated",
-    ]
-    if step:
-        lines.append(f"Resume at step: {step}. Earlier steps are done.")
-    if answers:
-        lines.append("Answers the user gave this station, oldest first:")
-        lines.extend(f"- {answer}" for answer in answers)
-    lines.append("End with the result block the orchestrator expects.")
-    return "\n".join(lines)
+    """The prompt from subagent-prompt.md, its placeholders filled."""
+    _, wrapper, resume = PROMPT_FILE.read_text().split("\n---\n")
+    for key, value in (("<station>", station), ("<N>", str(issue)), ("<branch>", branch),
+                       ("<project root>", os.getcwd())):
+        wrapper = wrapper.replace(key, value)
+    parts = [wrapper.strip(), "Option: orchestrated"]
+    if step or answers:
+        head, answer = re.search(r"```\n(.*)\n(.*)\n```", resume, re.S).groups()
+        parts.append("\n".join([head.replace("<Step>", step),
+                                *(answer.replace("<answer>", a) for a in answers)]))
+    return "\n\n".join(parts)
 
 
 def _halt(station, model, point, step="", evidence="", options=""):
@@ -473,7 +487,8 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
        - refactor-ticket: requires `refactor`; may also write `regression`,
          `spec gap` and `module halt`.
        - unit-test-ticket: requires `tidy and fold`.
-       - execute-ticket: requires `red` and `green`; may also write `refactor`.
+       - execute-ticket: requires `red` and `green`; may also write `start`,
+         when it opened the branch, and `refactor`.
        - review-diff: requires none; may write `work before review`,
          `smells and records` and `spec drift`.
 
@@ -557,11 +572,10 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
         if status == "D":
             deleted.append(path)
 
-    repo = _gh("repo", "view", "--json", "defaultBranchRef")
-    if repo.returncode:
-        failures.append(f"gh repo view failed: {_first_line(repo.stderr)}")
+    default, error = _default_branch()
+    if error:
+        failures.append(error)
     else:
-        default = json.loads(repo.stdout)["defaultBranchRef"]["name"]
         for path in deleted:
             if _is_test_path(path) and _git("cat-file", "-e", f"origin/{default}:{path}").returncode == 0:
                 failures.append(f"deleted base test {path}")

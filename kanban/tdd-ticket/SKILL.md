@@ -6,122 +6,52 @@ disable-model-invocation: true
 
 # tdd-ticket
 
-You are the **orchestrator** for one ticket. The user settles the design with you once, and next sees the PR. Every station after the architect runs in a fresh subagent, and you stand between those subagents and the user: you answer what you may, and escalate what you may not.
+A thin wrapper around the **orchestrator**, `orchestrator.py` beside this file. You gate the ticket, run the architect grill with the user on `medium` and `major`, then start the orchestrator. It runs every later station in a headless session on a fixed model, validates each, and ends on a PR, a stop or a halt. You relay where it ends. You answer no halt yourself; the user does. See ADR-0004, ADR-0014, ADR-0015 and ADR-0016.
 
-The stations are model-invoked. Start `architect-ticket` and `pr-ticket` through the Skill tool in this chat. For every other station, start a fresh subagent that invokes the station through its own Skill tool. Never read or copy a station's `SKILL.md` into this session or a subagent prompt. If the skill is unavailable, report a halt instead of copying its instructions. See ADR-0001 and ADR-0004.
-
-Every `../` path resolves from this skill's directory. Never search the repo for it.
+Run the orchestrator from the project root as `python3 <this skill's directory>/orchestrator.py`, quoting every argument. Never read a station's `SKILL.md`, and never search the repo for this skill's files.
 
 ---
 
-## 1. Pin the work
+## 1. Gate
 
-Resolve the ticket from the invocation argument, meaning `42`, `#42`, or a GitHub issue URL. No argument means ask which issue, and stop until told.
+Resolve the ticket from the invocation argument: `42`, `#42`, or a GitHub issue URL. No argument means ask which issue, and stop until told.
 
-`gh issue view <N> --json title,body,labels,state,comments`. Read the current Spec per `../helper-skill/ticket-pr.md`.
+Run `orchestrator.py gate <ticket>`, adding `--branch <branch>` when the user named one. It reads GitHub and git and runs no model.
 
-Stop with one line, and do nothing else, when any of these holds:
-
-- **Trivial.** `This ticket is labelled trivial because no test covers it. Run a supervised session instead.`
-- **Unlabelled.** No `effort:` label: `#<N> has no effort label. Label it per ticket-shapes.md and start again.`
-- **Question ticket.** It has a Question and no Spec: `#<N> is a question ticket. Nothing to implement.`
-- **Merged.** The branch's ticket PR merged: `The PR for <branch> merged as #<PR>. More work needs a new ticket and branch.`
-
-**Branch.** `<N>-<slug>`, per the ticket's `## Branch` section, or the current branch when the user named it or it already carries the number. Base is the repo's default branch unless the user names one.
-
-**Rerun guard.** If the branch exists and carries commits beyond its `chore: #<N> start` commit, stop. Every station commit's subject is `<type>: #<N> <leg words>`. Name the last leg reached from the leg words of the newest commit, ignoring the type, then stop:
-
-| Leg words | Last leg |
-|---|---|
-| `architect red` | red, by `architect-ticket` |
-| `implement green` | green, by `implement-ticket` |
-| `regression`, `spec gap`, `module halt` or `refactor` | refactor, by `refactor-ticket` or `execute-ticket` |
-| `tidy and fold` | unit tests, by `unit-test-ticket` |
-| `red` | red, by `execute-ticket` |
-| `green` | green, by `execute-ticket` |
-| `work before review`, `smells and records` or `spec drift` | review, by `review-diff` |
-| anything else | an unknown leg |
-
-> #<N>'s branch already reached <leg>. tdd-ticket doesn't resume an interrupted run.
-
-Then route on the label: `medium` or `major` to step 2, `minor` to step 4.
+- **Exit 1.** Print the one line it printed and stop. Do nothing else.
+- **Exit 2.** The reference is malformed. Say so and stop.
+- **Exit 0.** It printed `<level> <branch>`. Keep both. `medium` or `major` go to step 2, `minor` to step 3.
 
 ## 2. Architect with the user (medium, major)
 
-Invoke `architect-ticket` through the Skill tool with the ticket reference, in this chat, with the user, on this session's model. It borrows `grill-docs` for the grill. Stop at its step 6 Confirm: skip the line pointing at `/implement-ticket`, since you start it next.
+Invoke `architect-ticket` through the Skill tool with the ticket reference, in this chat, with the user. Stop at its Confirm step and skip its line pointing at `/implement-ticket`.
 
-Keep what the grill settled in mind. It is the context you answer later halts from.
+It ends with its `architect red` commit pushed. A grill that ends without one, because the user stopped it or it halted, ends here too. Never start the orchestrator without a pushed architect commit.
 
-## 3. Run the later legs (medium, major)
+## 3. Run the orchestrator
 
-Run each station in a fresh subagent, in this order, per **Starting a subagent** below:
+Run `orchestrator.py run <N> <branch> <level>` with the Bash tool and `run_in_background: true`, since a route takes a long time. When it exits, it has printed aligned `Name  value` lines, `Status` first. Act on its exit code:
 
-| Station | Model |
-|---|---|
-| `implement-ticket` | haiku, then sonnet per **Haiku halts** |
-| `refactor-ticket` | opus |
-| `unit-test-ticket` | sonnet |
+- **0, done.** Print the `PR` line, then every line after the fields, verbatim. Those are `pr-ticket`'s report. Stop.
+- **1, stop.** Print its `Point` line and stop.
+- **3, halt.** Escalate, below.
+- **4, not minor.** `execute-ticket` found the ticket isn't `minor`. Find the ticket PR with `gh pr list --head <branch> --json number`, and post one comment on it with `gh pr comment <PR> --body-file <file>`:
 
-Each must return `Result  green` before the next starts. Then go to step 5.
+  ```md
+  **Not minor.** <the check that failed, from Point, one line>. The real level is `effort:<level>`, because <why, from Evidence, one line>.
+  ```
 
-## 4. Run the minor route
+  Name no skill in it. Tell the user the same in chat and stop.
+- **Anything else.** Print its output and stop.
 
-| Station | Model |
-|---|---|
-| `execute-ticket` | sonnet |
-| `review-diff` | opus |
+## Escalation
 
-Start `execute-ticket`, then `review-diff`. Then go to step 5.
+Ask the user in this chat. Never post an escalation as a PR comment, and never send the user to a new session. Give the `Station`, `Step`, `Point`, `Evidence` and `Options` lines as the orchestrator printed them, and wait.
 
-**Mislabelled.** When `execute-ticket` halts on its qualifying check, or on a record or decision halt, the ticket is not `minor`. Stop the route. Post one comment on the ticket PR with `gh pr comment <PR> --body-file <file>`:
-
-```md
-**Not minor.** <the check that failed, one line>. The real level is `effort:<level>`, because <why, one line>.
-```
-
-Name no skill in it. Tell the user the same in chat and stop.
-
-## 5. PR and report
-
-Start `pr-ticket` through the Skill tool with the issue number. If it halts, pass the halt on word for word and stop.
-
-Then post in chat, and nowhere else:
+If the user says stop, stop. Otherwise restart the orchestrator at that station and step, and act on its exit code as in step 3:
 
 ```
-PR        <URL>
-Decisions
-- <station> step <n>: <the halt, one line> -> <your answer, one line>
-- implement-ticket halted on haiku at step <n>: <point>, retried on sonnet
+orchestrator.py run <N> <branch> <level> --resume <Station> <Step> <Model> --answer <first> --answer <second> ...
 ```
 
-List every decision you made without the user, and every haiku halt. Write `Decisions none` when there were none. Then every line of `pr-ticket`'s report from `Title` on.
-
----
-
-## Starting a subagent
-
-Use the Agent tool with `subagent_type: general-purpose` and the station's model. Build the prompt from the wrapper in `subagent-prompt.md`, beside this file, with its placeholders filled. Include the line `Option: orchestrated` for every station, before it invokes the skill.
-
-On a restart, append the resume block from that file, carrying every earlier answer for this station. The subagent invokes the station through its own Skill tool and applies the wrapper and resume instructions to that invocation. Use the skill name exposed by the installed catalog, including its plugin prefix when present.
-
-Wait for it to finish. Read its last block, the halt block the wrapper defines. Anything else, such as a missing block, counts as a halt with the point `no result block`.
-
-## Halts
-
-For each halt, decide in this order. The first rule that matches wins.
-
-1. **Same point twice.** The station already halted on this point once in this run, on whatever model. Escalate.
-2. **Spec, public interface, ADR or PCR.** The answer would change the Spec, a settled entry point, an ADR, or a PCR. Escalate, on every level. Never load `amend-pcr` or edit a record yourself.
-3. **A test the ticket didn't add.** The answer deletes a test that was on the base branch. Escalate.
-4. **Major.** The ticket is `effort:major` and the grill didn't settle the point. Escalate.
-5. **Otherwise** answer it yourself, from the grill's context, the ticket, and the code. You may settle implementation details. You may change or delete an acceptance test that still follows the Spec and the public interface after the change. Note the decision for step 5's report.
-
-Then restart the same station in a fresh subagent with the answer, per **Starting a subagent**. Never restart from the top. The resume block tells it which step to continue from. See ADR-0014.
-
-### Haiku halts
-
-When `implement-ticket` halts on haiku, apply the rules above. If you answer the halt, restart it on sonnet, and keep it on sonnet for the rest of this ticket's `implement-ticket`. Other stations keep their own model. Report every haiku halt in step 5, so the user can judge whether sonnet should be the default.
-
-### Escalation
-
-Ask the user in this chat. Never post an escalation as a PR comment, and never send the user to a new session. Give the station, the step, the point, the evidence, and the options from the halt block, plus your recommendation. Wait. Then restart the station with the user's answer, or stop if the user says stop.
+Pass one `--answer` for every answer the user gave this station in this run, oldest first. Nothing else remembers them, since the orchestrator keeps no state between runs. See ADR-0015.

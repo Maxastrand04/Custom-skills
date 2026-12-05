@@ -1,6 +1,6 @@
-# Subagent prompt
+# Station prompt
 
-The prompt `tdd-ticket` sends to a station's subagent. Fill the placeholders, then send everything between the lines. Never append the station's `SKILL.md`.
+The prompt the orchestrator, `orchestrator.py`, sends to each station's headless session: everything between the lines with its placeholders filled, then the line `Option: orchestrated`, then the resume block below when it restarts or retries a station. Never append the station's `SKILL.md`.
 
 ---
 
@@ -33,15 +33,13 @@ Options   <the options the skill names for this stop, or none>
 
 ## Resume block
 
-On a restart, append this to the subagent prompt. Apply it when invoking the skill:
+On a restart after a halt, or a retry after a failed validation, the orchestrator appends this:
 
 ```
 ## Resume
 
-A previous run of this skill halted. Continue from step <Step>. Don't redo the steps before it.
-Commits it already made: <Commits from the halt block>
-The halt: <Point>
-The answer: <the orchestrator's or the user's answer>
+A previous run of this skill stopped at step <Step>. Continue from that step. Don't redo the steps before it.
+The answer: <answer>
 ```
 
-Carry every earlier answer for this station too, one `The answer:` line per halt, oldest first.
+It repeats the `The answer:` line once per answer the user gave this station, oldest first. A retry carries none.
