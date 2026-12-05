@@ -21,7 +21,7 @@ ALLOWED_TOOLS = (
     "Bash(git fetch:*)",
     # Writing git, on the ticket branch.
     "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "Bash(git checkout:*)",
-    "Bash(git restore:*)", "Bash(git worktree:*)",
+    "Bash(git restore:*)", "Bash(git worktree:*)", "Bash(git mv:*)", "Bash(git rm:*)",
     # The ticket and its PR. No `gh api`, no merge, no close.
     "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh pr view:*)",
     "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh pr create:*)",
@@ -40,4 +40,6 @@ DISALLOWED_TOOLS = (
     "Bash(git push --force:*)", "Bash(git push -f:*)",
     "Bash(git push --force-with-lease:*)", "Bash(git push --delete:*)",
     "AskUserQuestion",
+    # Deletes go through `git rm`, which a commit records and the PR shows.
+    "Bash(rm:*)",
 )
