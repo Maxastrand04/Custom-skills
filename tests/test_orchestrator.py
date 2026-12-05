@@ -475,6 +475,13 @@ class RunRouteTests(unittest.TestCase):
         self.assertEqual((outcome.status, self.w.stations()), ("done", [
             ("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")]))
 
+    def test_minor_stops_when_gh_fails_before_the_branch_exists(self):
+        """A failed `gh repo view` before a minor branch exists ends as stop and starts no station."""
+        with mock.patch.object(github, "default_branch", side_effect=RuntimeError("gh repo view failed: auth")):
+            outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual((outcome.status, outcome.point, self.w.claude_calls()),
+                         ("stop", "gh repo view failed: auth", []))
+
     def test_minor_runs_execute_then_review_then_pr(self):
         """Minor runs execute-ticket, review-diff and pr-ticket, each on its own model."""
         self.w.branch()

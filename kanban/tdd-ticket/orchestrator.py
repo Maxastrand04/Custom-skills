@@ -306,7 +306,8 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
 
     The run posts nothing on GitHub itself and reads no decision note. It
     writes no state file. Never raises for a station's failure; a crash, a
-    missing result block or a spent cap is a failed validation.
+    missing result block or a spent cap is a failed validation. A failed
+    `gh` call while measuring a branch that doesn't exist yet ends it as "stop".
     """
     if level not in _ROUTES:
         return Outcome(status="stop", point=f"Unknown level {level!r}. Use minor, medium or major.")
@@ -332,7 +333,10 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
         attempt = 0
         while True:
             attempt += 1
-            before = github.fetch_head(branch)
+            try:
+                before = github.fetch_head(branch)
+            except RuntimeError as error:
+                return Outcome(status="stop", point=str(error))
             result = session.run(model, session.prompt(station, issue, branch, step, answers))
             block = session.parse_block(result)
 
