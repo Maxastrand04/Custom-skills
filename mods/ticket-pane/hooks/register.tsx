@@ -476,11 +476,11 @@ async function readPr($: Engine): Promise<TicketPr | undefined> {
 
 /**
  * Reads the shown ticket's commits and PR, keeping the last of each a read fails on, and ends a by-hand run whose station landed.
- * Reads the PR only on the shown ticket's branch, since `gh pr view` reads the current branch's PR.
+ * Reads only on the shown ticket's branch, since `git log` and `gh pr view` read the current branch.
  */
 async function readTicketProgress($: Engine, pane: Pane, branch: string | undefined): Promise<void> {
   const isOwnBranch = findTicket(undefined, branch) === pane.shown!.number
-  const [subjects, pr] = await Promise.all([readSubjects($), isOwnBranch ? readPr($) : undefined])
+  const [subjects, pr] = await Promise.all([isOwnBranch ? readSubjects($) : undefined, isOwnBranch ? readPr($) : undefined])
   if (subjects) pane.subjects = subjects
   if (pr) pane.pr = pr
   if (pane.run?.kind === 'by-hand' && marks(pane, pane.run.station) > (pane.marksAtStart ?? 0)) pane.run = undefined
@@ -605,8 +605,8 @@ function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane):
  * shown ticket with an off-branch line. A `gh` that fails keeps the shown
  * ticket and adds a line saying GitHub couldn't be reached.
  *
- * Progress. On the same 5-second tick it reads the subjects of the branch's
- * commits not on its base, and, on the shown ticket's own branch, the ticket PR with
+ * Progress. On the same 5-second tick, on the shown ticket's own branch, it
+ * reads the subjects of the branch's commits not on its base, and the ticket PR with
  * `gh pr view --json url,statusCheckRollup,comments`, and passes them to
  * `readProgress` with the shown ticket's number and level and the session's
  * run. A read that fails keeps the last progress. The pane draws

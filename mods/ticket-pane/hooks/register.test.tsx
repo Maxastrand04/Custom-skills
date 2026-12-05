@@ -1098,6 +1098,18 @@ test("the progress view shows no PR link on another ticket's branch", async ($, 
   await ui.unmount()
 })
 
+test('the progress view keeps its stations when the branch switches to one with no number', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = ['feat: #5 architect red']
+  await ready()
+  const ui = await mount($, 'terminal')
+  w.branch = 'main'
+  w.subjects = []
+  await clock.advance(5000)
+  expect(await ui.find({ type: 'Text', text: 'architect-ticket  done' })).toBeDefined()
+  await ui.unmount()
+})
+
 test('the progress view links the ticket PR', async ($, on) => {
   const { w, ready } = await open($, on)
   w.subjects = ['feat: #5 architect red']
