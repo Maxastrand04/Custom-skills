@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
@@ -505,6 +506,19 @@ class RunRouteTests(unittest.TestCase):
         orc.run(N, BRANCH, "major")
         self.assertTrue(all("--max-budget-usd" in c["argv"] for c in self.w.claude_calls()))
 
+    def test_every_station_runs_with_a_fixed_allowlist(self):
+        """Every station's session gets an explicit allow list and deny list."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all({"--allowedTools", "--disallowedTools", "Bash(git push --force:*)"}
+                            <= set(c["argv"]) for c in self.w.claude_calls()))
+
+    def test_every_station_is_told_a_denied_tool_is_a_halt(self):
+        """Every station's prompt says a denied tool call ends in a halt."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all("tool denied" in c["prompt"] for c in self.w.claude_calls()))
+
     def test_every_station_runs_headless(self):
         """Every station runs as a print-mode session."""
         self.w.red_branch()
@@ -882,6 +896,13 @@ class ValidateTests(unittest.TestCase):
         self.w.set(checks={"*": FAIL})
         self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green").failures)
 
+    def test_fails_a_check_pending_past_the_timeout(self):
+        """A CI check still pending after the timeout fails."""
+        self.w.set(checks={"*": [{"name": "tests", "state": "PENDING", "bucket": "pending"}]})
+        with mock.patch.object(orc, "_CI_TIMEOUT_SECONDS", 0), mock.patch.object(orc, "_CI_POLL_SECONDS", 0):
+            failures = self.check("implement-ticket", f"feat: #{N} implement green").failures
+        self.assertIn("CI still pending after 0 minutes", failures)
+
     def test_passes_a_skipped_check(self):
         """A skipped CI check doesn't fail."""
         self.w.set(checks={"*": PASS + [{"name": "deploy", "state": "SKIPPED", "bucket": "skipping"}]})
@@ -1018,6 +1039,18 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.main("run", "7", BRANCH, "major", "--answer", "yes")
         self.assertEqual(self.w.claude_calls(), [])
+
+    def test_resume_with_a_station_off_the_route_returns_2(self):
+        """`--resume` naming a station the level doesn't run returns 2 and starts nothing."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "execute-ticket", "1. Red", "sonnet")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
+    def test_resume_with_an_unknown_model_returns_2(self):
+        """`--resume` with a model other than sonnet or opus returns 2 and starts nothing."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "haiku")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
 
     def test_resume_starts_the_named_station_on_its_model(self):
         """`--resume` with repeated `--answer` restarts the named station on the named model."""

@@ -12,6 +12,8 @@ A user started an orchestrator session, and you report to it. The user is not re
 
 - **Never ask and never wait.** Wherever the skill asks the user something, waits for an answer or approval, or offers the user options, stop there and return a halt block instead. Do what the skill says about posting the halt on the ticket PR first.
 - **Never load `amend-pcr`, and never amend an ADR or PCR.** When the skill would, halt instead.
+- **A denied tool call is a halt.** The session runs with a fixed allowlist. When a command you need is denied, don't work around it with another command. Halt with Point `tool denied` and the exact command in Evidence.
+- **Write temporary files under `/tmp`**, such as comment bodies for `--body-file`.
 - **Skip the skill's closing line that names the next skill**, such as `Next, run /pr-ticket`.
 
 End your final message with exactly this block, and nothing after it:

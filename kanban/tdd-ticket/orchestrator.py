@@ -26,7 +26,37 @@ _ROUTES = {
 }
 _RETRY_MODEL = {"sonnet": "opus", "opus": "opus"}
 _BUDGET_USD = "5"
+# What a headless station may do without asking. Anything else is denied, and the
+# station halts naming it. A repo with another test command allows it in its own
+# .claude/settings.json, which the session also reads.
+_ALLOWED_TOOLS = (
+    # Skills and pr-ticket's fresh subagent.
+    "Skill", "Agent",
+    # Code in the project, and comment bodies written outside it.
+    "Edit(./**)", "Write(./**)", "Edit(//tmp/**)", "Write(//tmp/**)",
+    # Reading git.
+    "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)", "Bash(git show:*)",
+    "Bash(git blame:*)", "Bash(git branch:*)", "Bash(git rev-list:*)", "Bash(git rev-parse:*)",
+    "Bash(git fetch:*)",
+    # Writing git, on the ticket branch.
+    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "Bash(git checkout:*)",
+    "Bash(git restore:*)", "Bash(git worktree:*)",
+    # The ticket and its PR. No `gh api`, no merge, no close.
+    "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh pr view:*)",
+    "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh pr create:*)",
+    "Bash(gh pr comment:*)", "Bash(gh pr edit:*)", "Bash(gh pr ready:*)",
+    "Bash(gh pr reopen:*)", "Bash(gh repo view:*)",
+    # Common test runners.
+    "Bash(python3 -m unittest:*)", "Bash(python3 -m pytest:*)", "Bash(pytest:*)",
+    "Bash(uv run pytest:*)", "Bash(npm test:*)", "Bash(npm run test:*)", "Bash(pnpm test:*)",
+    "Bash(go test:*)", "Bash(cargo test:*)", "Bash(make test:*)",
+)
+# Deny wins over allow, so these cut the dangerous forms out of `git push:*` and `git checkout:*`.
+_DISALLOWED_TOOLS = ("Bash(git push --force:*)", "Bash(git push -f:*)",
+                     "Bash(git push --force-with-lease:*)", "Bash(git push --delete:*)",
+                     "AskUserQuestion")
 _CI_POLL_SECONDS = 30
+_CI_TIMEOUT_SECONDS = 30 * 60
 _NO_CHECKS_MESSAGE = "no checks reported"
 _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
           "       orchestrator.py run <issue> <branch> <level> "
@@ -151,7 +181,8 @@ def _fetch_head(branch):
 
 def _finished_checks(pr_number):
     """Every CI check on the PR's head commit once none is pending, or [] when it has none.
-    Raises RuntimeError naming the failed `gh` call."""
+    Raises RuntimeError naming the failed `gh` call, or when a check is still pending after the timeout."""
+    deadline = time.monotonic() + _CI_TIMEOUT_SECONDS
     while True:
         proc = _gh("pr", "checks", str(pr_number), "--json", "name,state,bucket")
         if not proc.stdout.strip():
@@ -161,6 +192,8 @@ def _finished_checks(pr_number):
         checks = json.loads(proc.stdout)
         if not any(check["bucket"] == "pending" for check in checks):
             return checks
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"CI still pending after {_CI_TIMEOUT_SECONDS // 60} minutes")
         time.sleep(_CI_POLL_SECONDS)
 
 
@@ -169,6 +202,7 @@ def _session(model, prompt):
     try:
         proc = subprocess.run(
             ["claude", "-p", "--model", model, "--max-budget-usd", _BUDGET_USD,
+             "--allowedTools", *_ALLOWED_TOOLS, "--disallowedTools", *_DISALLOWED_TOOLS,
              "--output-format", "json"],
             input=prompt, capture_output=True, text=True)
         return json.loads(proc.stdout).get("result") or ""
@@ -219,6 +253,10 @@ def _run_command(args):
             print(_USAGE, file=sys.stderr)
             return 2
     if answers and resume_args is None:
+        print(_USAGE, file=sys.stderr)
+        return 2
+    if resume_args and (resume_args[0] not in [station for station, _ in _ROUTES.get(level, [])]
+                        or resume_args[2] not in _RETRY_MODEL):
         print(_USAGE, file=sys.stderr)
         return 2
     resume = None
@@ -513,7 +551,8 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
 
        A commit on the local branch but not on `origin` fails this check.
     3. **CI.** Waits for every check on the ticket PR's head commit to finish.
-       Any check that ends in anything but success or skipped fails. No
+       Any check that ends in anything but success or skipped fails, and so
+       does a check still pending after 30 minutes. No
        checks at all sets `no_checks` and adds no failure line.
     4. **Records.** No file under `docs/adr/` or `docs/pcr/` changed in
        `before..origin/<branch>`, except a new ADR carrying `**Status:** found`
@@ -610,7 +649,9 @@ def main(argv: list[str]) -> int:
     `Evidence`, `Options` and `Model`, then `report` verbatim. It returns
     0 for "done", 1 for "stop", 3 for "halt" and 4 for "not minor".
 
-    Bad arguments, including `--answer` without `--resume`, print usage and
+    Bad arguments, including `--answer` without `--resume`, a `--resume`
+    station not on the level's route and a `--resume` model other than
+    sonnet or opus, print usage and
     return 2.
     """
     if argv[:1] == ["gate"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--branch")):
