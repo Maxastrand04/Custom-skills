@@ -52,6 +52,126 @@ export function findTicket(
   return undefined
 }
 
+/** A ticket's effort, from its `effort:<level>` label. */
+export type Level = 'minor' | 'medium' | 'major'
+
+/**
+ * Each level's route: the stations a ticket at that level runs, in order,
+ * named as their skills are. `medium` and `major` start with architect-ticket,
+ * the grill `tdd-ticket` runs before its orchestrator, since its `architect red`
+ * commit is the first a station makes on the branch.
+ */
+export const ROUTES: Readonly<Record<Level, readonly string[]>> = {
+  minor: ['execute-ticket', 'review-diff', 'pr-ticket'],
+  medium: ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
+  major: ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
+}
+
+/**
+ * The leg words each station's commits carry, per PCR-0001: a subject
+ * `<type>: #<N> <leg words>`, any type, counts as that station's commit,
+ * whoever made it. `refactor` is on two stations; it names the one on the
+ * ticket's route, and with no level, refactor-ticket when an
+ * `implement green` commit is on the branch, else execute-ticket.
+ */
+export const LEG_WORDS: Readonly<Record<string, readonly string[]>> = {
+  'architect-ticket': ['architect red'],
+  'implement-ticket': ['implement green'],
+  'refactor-ticket': ['refactor', 'regression', 'spec gap', 'module halt'],
+  'unit-test-ticket': ['tidy and fold'],
+  'execute-ticket': ['start', 'red', 'green', 'refactor'],
+  'review-diff': ['work before review', 'smells and records', 'spec drift'],
+}
+
+/**
+ * Where a station stands. `waiting on CI` and `failed` go only to the
+ * station that made the PR's head commit, while its checks run or after
+ * one fails; it is `done` once they pass.
+ */
+export type StationState = 'done' | 'running' | 'next' | 'waiting on CI' | 'failed' | 'not started'
+
+/** The ticket PR as one poll read it. */
+export type TicketPr = {
+  /** The PR's web URL. */
+  url: string
+  /**
+   * The head commit's checks together: `pending` while any runs, `failing`
+   * once any failed and none runs, `passing` when all passed. Undefined when
+   * the head commit has no checks.
+   */
+  checks?: 'pending' | 'passing' | 'failing'
+  /** The first line of every comment on the PR, oldest first. */
+  commentHeads: readonly string[]
+}
+
+/**
+ * What this session knows that git and GitHub don't. Undefined when this
+ * session started no station, or after an orchestrator run exited 0.
+ * - `orchestrator`, `isAlive` true: an `orchestrator.py run` started in this
+ *   session is still going. False: it exited with any other code.
+ * - `by-hand`: this session started `station` through its skill, and no
+ *   commit or note for it has landed since. The trigger watcher drops it
+ *   when one lands.
+ */
+export type SessionRun =
+  | { kind: 'orchestrator'; isAlive: boolean }
+  | { kind: 'by-hand'; station: string }
+
+/** One poll's reading, everything `readProgress` works from. */
+export type ProgressInput = {
+  /** The ticket's issue number; only subjects naming `#<number>` count. */
+  number: number
+  /** The ticket's level; undefined when it has no effort label. */
+  level?: Level
+  /** The subject of every commit on the branch and not on its base, newest first. */
+  subjects: readonly string[]
+  /** The ticket PR; undefined when none exists. */
+  pr?: TicketPr
+  run?: SessionRun
+}
+
+/** The progress view's content, as `readProgress` works it out. */
+export type Progress = {
+  /** Every station on the route, in route order. With no level, only the stations finished, in the order their first commit or note landed. */
+  stations: readonly { name: string; state: StationState }[]
+  /** The ticket PR's URL; undefined when none exists. */
+  prUrl?: string
+  /** True when the ticket has no effort label. */
+  isLabelMissing: boolean
+  /** True when the session's orchestrator run exited with anything but 0. */
+  hasOrchestratorStopped: boolean
+  /** True once any station is finished; the pane switches to this view then. */
+  hasStarted: boolean
+}
+
+/**
+ * The progress reader: every station's state from one poll.
+ *
+ * A station is finished when one of its commits is on the branch, or the PR
+ * has a comment whose first line is `## <station> note`. A finished station
+ * is `done`, save the one whose commit is the newest subject, which shows the
+ * PR's `checks`: `waiting on CI` for `pending`, `failed` for `failing`,
+ * `done` for `passing` or no checks. With no PR every finished station is `done`.
+ *
+ * The first unfinished station after the last finished one is `running`
+ * while `run` is a live orchestrator, and the station after it `next`.
+ * A `by-hand` run makes its station `running` and the station after it
+ * `next`. With no run, a stopped orchestrator, or a run elsewhere, the first
+ * unfinished station after the last finished one is `next`. Every other
+ * unfinished station is `not started`.
+ *
+ * With no level there is no route: it lists the finished stations only,
+ * none `running` or `next`.
+ *
+ * Pure: it reads nothing and raises nothing.
+ *
+ * @param input one poll's reading
+ * @returns the view's content
+ */
+export function readProgress(input: ProgressInput): Progress {
+  throw new Error('not implemented')
+}
+
 /** The ticket the pane shows, and the two notes that can sit above it. */
 export type ShownTicket = {
   /** The issue number, always above 0. */
@@ -60,6 +180,12 @@ export type ShownTicket = {
   title: string
   /** The issue's body as GitHub gives it, Markdown, `''` when empty. */
   body: string
+  /**
+   * The level from the issue's first label reading `effort:minor`,
+   * `effort:medium` or `effort:major`, in the order GitHub lists them;
+   * undefined when it has none. Any other `effort:` label is ignored.
+   */
+  level?: Level
   /** The current branch when it carries no ticket number, else undefined. */
   offBranch?: string
   /** True while the last `gh` read of this ticket failed. */
@@ -100,6 +226,39 @@ export function TicketView(
     </Box>
   )
 }
+
+/**
+ * The progress view: the pane's body while it shows progress, drawn with
+ * the surface's own elements, the pane's title still `Ticket #<number>`.
+ *
+ * Top to bottom, every line only when it applies:
+ * 1. `Couldn't reach GitHub. Showing the last copy.`, when `ticket.isUnreachable`.
+ * 2. `Off its branch: on <offBranch>.`, when `ticket.offBranch` is set.
+ * 3. The ticket's title, bold, in a `Text`.
+ * 4. `No effort label, so only finished stations show.`, when
+ *    `progress.isLabelMissing`.
+ * 5. `The orchestrator stopped.`, when `progress.hasOrchestratorStopped`.
+ * 6. One `Text` per station, in `progress.stations` order, reading
+ *    `<station>  <state>`, dim when `not started`.
+ * 7. A `Link` to `progress.prUrl` labelled `PR`, when it is set.
+ *
+ * It draws the same on every surface, reads nothing and raises nothing.
+ *
+ * @param elements the surface's elements, as `$.ui.resolve(e)` returns them
+ * @param ticket the ticket the pane shows
+ * @param progress what `readProgress` gave for it
+ * @returns the pane's body
+ */
+export function ProgressView(
+  elements: Elements[RenderSurface],
+  ticket: ShownTicket,
+  progress: Progress,
+): RenderElement {
+  throw new Error('not implemented')
+}
+
+/** The key that flips the pane between the ticket view and the progress view. */
+export const FLIP_KEY = 'v'
 
 /** Why a trigger opened no pane. */
 export type CantOpen =
@@ -237,8 +396,9 @@ function stop(pane: Pane): void {
  * branch from `git branch --show-current` (undefined outside a repo or on a
  * detached HEAD). Then:
  * - No number: a toast says no ticket was found, and no pane opens.
- * - A number: it reads the issue with `gh issue view <n> --json title,body`
- *   and opens PANE_ID, or reuses it when already open, on that ticket.
+ * - A number: it reads the issue with `gh issue view <n> --json title,body,labels`,
+ *   taking the ticket's `level` from the labels, and opens PANE_ID, or reuses
+ *   it when already open, on that ticket.
  *   An open the surface does not place (`isPlaced: false`) shows a toast
  *   naming the reason and pointing at `/ticket`. A `gh` that fails with no
  *   ticket shown yet opens no pane and shows a toast instead.
@@ -249,6 +409,31 @@ function stop(pane: Pane): void {
  * number swaps the pane to that ticket, and a branch with no number keeps the
  * shown ticket with an off-branch line. A `gh` that fails keeps the shown
  * ticket and adds a line saying GitHub couldn't be reached.
+ *
+ * Progress. On the same 5-second tick it reads the subjects of the branch's
+ * commits not on its base, and the ticket PR with
+ * `gh pr view --json url,statusCheckRollup,comments`, and passes them to
+ * `readProgress` with the shown ticket's number and level and the session's
+ * run. A read that fails keeps the last progress. The pane draws
+ * `TicketView` until `hasStarted` first turns true for the shown ticket, then
+ * switches to `ProgressView` once; it opens a ticket already started on
+ * `ProgressView`. Below either body sits one `Button` with hotkey FLIP_KEY,
+ * labelled `Show progress` or `Show ticket`, that flips to the other view
+ * at any time, started or not; after a flip the pane stays where the person
+ * put it until the shown ticket changes.
+ *
+ * The session's run, for the shown ticket only:
+ * - A Bash call whose command runs `orchestrator.py run <n>` with
+ *   `run_in_background` sets `{ kind: 'orchestrator', isAlive: true }` once
+ *   its result gives a background task id. The task's notification, a
+ *   `prompt.submit` with origin `task-notification` naming that id in a
+ *   `<task-id>` tag, ends it: `exit code 0` in its text clears the run, any
+ *   other code sets `isAlive: false`. A foreground run is not watched.
+ * - `skill.prompt` for a station on any route in ROUTES, with an argument
+ *   `findTicket` reads as the shown ticket, sets `{ kind: 'by-hand', station }`.
+ *   A tick that finds a commit or note for that station it didn't find when
+ *   the skill started clears it.
+ * A newer run replaces an older one.
  *
  * The pane closes only when the person closes it or on `session.end` with
  * reason `clear`. It raises nothing to the engine: every failure is a toast
