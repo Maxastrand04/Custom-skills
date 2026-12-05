@@ -1,4 +1,4 @@
-import type { Elements, Register, RenderElement, RenderSurface } from 'claude-code'
+import type { Elements, Engine, Register, RenderElement, RenderSurface } from 'claude-code'
 
 /** The id of the one pane this Mod opens, and its `ui.render` matcher. */
 export const PANE_ID = 'ticket-pane'
@@ -41,7 +41,15 @@ export function findTicket(
   ref: string | undefined,
   branch: string | undefined,
 ): number | undefined {
-  throw new Error('not implemented')
+  const word = ref?.trim().split(/\s+/)[0] ?? ''
+  const fromRef =
+    /^#?(\d+)$/.exec(word) ?? /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/(\d+)(?:[/?#].*)?$/.exec(word)
+  const fromBranch = /^(\d+)(?:-|$)/.exec(branch ?? '')
+  for (const m of [fromRef, fromBranch]) {
+    const n = m ? Number(m[1]) : 0
+    if (n > 0) return n
+  }
+  return undefined
 }
 
 /** The ticket the pane shows, and the two notes that can sit under it. */
@@ -82,7 +90,15 @@ export function TicketView(
   elements: Elements[RenderSurface],
   ticket: ShownTicket,
 ): RenderElement {
-  throw new Error('not implemented')
+  const { Box, Text, Markdown } = elements
+  return (
+    <Box flexDirection="column">
+      {ticket.isUnreachable && <Text>Couldn't reach GitHub. Showing the last copy.</Text>}
+      {ticket.offBranch !== undefined && <Text>{`Off its branch: on ${ticket.offBranch}.`}</Text>}
+      <Text bold>{ticket.title}</Text>
+      {ticket.body.trim() ? <Markdown text={ticket.body} /> : <Text dimColor>No description.</Text>}
+    </Box>
+  )
 }
 
 /** Why a trigger opened no pane. */
@@ -109,7 +125,96 @@ export type CantOpen =
  * @returns the one line to toast
  */
 export function cantOpenToast(why: CantOpen): string {
-  throw new Error('not implemented')
+  switch (why.kind) {
+    case 'no-ticket':
+      return 'No ticket found. Give /ticket a number, or switch to a branch that starts with one.'
+    case 'not-placed':
+      return `Ticket pane can't open: ${why.reason}.${why.byCommand ? '' : ' Run /ticket to open it.'}`
+    case 'unreachable':
+      return `Couldn't reach GitHub for #${why.number}. No pane opened.`
+  }
+}
+
+// shortcut: one registration's pane state lives in memory, so a reload forgets it; move to $.state if that bites.
+type Pane = {
+  shown?: ShownTicket
+  branchSeen?: string
+  timer?: { cancel: () => void }
+}
+
+async function currentBranch($: Engine): Promise<string | undefined> {
+  const ran = await $.process.run(['git', 'branch', '--show-current']).catch(() => undefined)
+  return (ran?.exitCode === 0 && ran.stdout.trim()) || undefined
+}
+
+async function readIssue($: Engine, n: number): Promise<{ title: string; body: string } | undefined> {
+  const ran = await $.process.run(['gh', 'issue', 'view', String(n), '--json', 'title,body']).catch(() => undefined)
+  if (ran?.exitCode !== 0) return undefined
+  try {
+    const { title, body } = JSON.parse(ran.stdout)
+    return { title: String(title ?? ''), body: String(body ?? '') }
+  } catch {
+    return undefined
+  }
+}
+
+// Opening an id already open retitles it and redraws it from `pane.shown`.
+async function show($: Engine, pane: Pane): Promise<{ isPlaced: boolean; reason?: string }> {
+  return $.ui
+    .open({ id: PANE_ID, title: `Ticket #${pane.shown!.number}` })
+    .catch((err: unknown) => ({ isPlaced: false, reason: String(err) }))
+}
+
+async function followBranch($: Engine, pane: Pane): Promise<void> {
+  if (!pane.shown) return
+  const branch = await currentBranch($)
+  if (branch === pane.branchSeen) return
+  pane.branchSeen = branch
+  const n = findTicket(undefined, branch)
+  if (n === undefined) {
+    pane.shown = { ...pane.shown, offBranch: branch }
+  } else if (n === pane.shown.number) {
+    pane.shown = { ...pane.shown, offBranch: undefined }
+  } else {
+    const issue = await readIssue($, n)
+    pane.shown = issue ? { number: n, ...issue, isUnreachable: false } : { ...pane.shown, isUnreachable: true }
+  }
+  await show($, pane)
+}
+
+function toast($: Engine, why: CantOpen): string {
+  const text = cantOpenToast(why)
+  $.ui.toast(text)
+  return text
+}
+
+/** One trigger, from finding the ticket to any toast; returns the line `/ticket` answers with. */
+async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand: boolean): Promise<string> {
+  const branch = await currentBranch($)
+  const n = findTicket(ref, branch)
+  if (n === undefined) return toast($, { kind: 'no-ticket' })
+
+  const issue = await readIssue($, n)
+  if (issue) {
+    const offBranch = findTicket(undefined, branch) === undefined ? branch : undefined
+    pane.shown = { number: n, ...issue, isUnreachable: false, offBranch }
+  } else if (pane.shown) {
+    pane.shown = { ...pane.shown, isUnreachable: true }
+  } else {
+    return toast($, { kind: 'unreachable', number: n })
+  }
+  pane.branchSeen = branch
+
+  const opened = await show($, pane)
+  pane.timer ??= $.clock.every(5000, () => void followBranch($, pane).catch(() => undefined))
+  if (!opened.isPlaced) return toast($, { kind: 'not-placed', reason: opened.reason ?? 'not placed', byCommand })
+  return issue ? `Ticket pane shows #${n}.` : `Couldn't reach GitHub for #${n}. The pane keeps #${pane.shown.number}.`
+}
+
+function stop(pane: Pane): void {
+  pane.timer?.cancel()
+  pane.timer = undefined
+  pane.shown = undefined
 }
 
 /**
@@ -145,5 +250,37 @@ export function cantOpenToast(why: CantOpen): string {
  * or a line in the pane.
  */
 export const register: Register = on => {
-  throw new Error('not implemented')
+  const pane: Pane = {}
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: COMMAND, description: 'Show the current ticket in a pane' })
+    return next(e)
+  })
+
+  on('command.run', { command: COMMAND }, async ($, e) => ({ text: await trigger($, pane, e.args, true) }))
+
+  on('skill.prompt', async ($, e, next) => {
+    if (TRIGGER_SKILLS.includes(e.skill.split(':').at(-1)!)) {
+      const ref = /^ARGUMENTS:(.*)$/m.exec(e.text)?.[1]
+      await trigger($, pane, ref, false).catch(() => undefined)
+    }
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e, next) =>
+    pane.shown ? TicketView($.ui.resolve(e), pane.shown) : next(e),
+  )
+
+  on('ui.close', async ($, e, next) => {
+    if (e.id === PANE_ID) stop(pane)
+    return next(e)
+  })
+
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' && pane.shown) {
+      stop(pane)
+      await $.ui.close({ id: PANE_ID }).catch(() => undefined)
+    }
+    return next(e)
+  })
 }
