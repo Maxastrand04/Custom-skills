@@ -182,7 +182,6 @@ export function readProgress(input: ProgressInput): Progress {
     return hasGreen ? 'refactor-ticket' : 'execute-ticket'
   }
 
-  // Finished stations in the order their first commit, then their first note, landed.
   const finished: string[] = []
   for (const leg of [...legs].reverse()) {
     const s = stationOf(leg)
@@ -190,10 +189,10 @@ export function readProgress(input: ProgressInput): Progress {
   }
   for (const head of pr?.commentHeads ?? []) {
     const s = /^## (\S+) note\s*$/.exec(head)?.[1]
-    if (s && Object.values(ROUTES).some(r => r.includes(s)) && onRoute(s) && !finished.includes(s)) finished.push(s)
+    if (s && isStation(s) && onRoute(s) && !finished.includes(s)) finished.push(s)
   }
 
-  const head = stationOf(legs[0] ?? undefined)
+  const head = stationOf(legs[0])
   const finishedState = (s: string): StationState => {
     if (s !== head || !pr) return 'done'
     return pr.checks === 'pending' ? 'waiting on CI' : pr.checks === 'failing' ? 'failed' : 'done'
@@ -226,6 +225,11 @@ export function readProgress(input: ProgressInput): Progress {
     hasOrchestratorStopped: run?.kind === 'orchestrator' && !run.isAlive,
     hasStarted: finished.length > 0,
   }
+}
+
+/** True when `name` is a station on any route in ROUTES. */
+function isStation(name: string): boolean {
+  return Object.values(ROUTES).some(r => r.includes(name))
 }
 
 /** Each subject's leg words when it reads `<type>: #<number> <leg words>`, else undefined; same order. */
@@ -641,8 +645,7 @@ export const register: Register = on => {
     if (TRIGGER_SKILLS.includes(name)) {
       const ref = /^ARGUMENTS:(.*)$/m.exec(e.text)?.[1]
       await trigger($, pane, ref, false).catch(() => undefined)
-      const isStation = Object.values(ROUTES).some(r => r.includes(name))
-      if (isStation && pane.shown && findTicket(ref, undefined) === pane.shown.number) {
+      if (isStation(name) && pane.shown && findTicket(ref, undefined) === pane.shown.number) {
         pane.run = { kind: 'by-hand', station: name }
         pane.marksAtStart = marks(pane, name)
         pane.taskId = undefined
