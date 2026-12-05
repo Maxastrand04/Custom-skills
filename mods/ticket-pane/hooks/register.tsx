@@ -52,7 +52,7 @@ export function findTicket(
   return undefined
 }
 
-/** The ticket the pane shows, and the two notes that can sit under it. */
+/** The ticket the pane shows, and the two notes that can sit above it. */
 export type ShownTicket = {
   /** The issue number, always above 0. */
   number: number
@@ -142,6 +142,8 @@ type Pane = {
   timer?: { cancel: () => void }
 }
 
+const BRANCH_CHECK_MS = 5000
+
 async function currentBranch($: Engine): Promise<string | undefined> {
   const ran = await $.process.run(['git', 'branch', '--show-current']).catch(() => undefined)
   return (ran?.exitCode === 0 && ran.stdout.trim()) || undefined
@@ -165,20 +167,26 @@ async function show($: Engine, pane: Pane): Promise<{ isPlaced: boolean; reason?
     .catch((err: unknown) => ({ isPlaced: false, reason: String(err) }))
 }
 
+function offBranchOf(branch: string | undefined): string | undefined {
+  return findTicket(undefined, branch) === undefined ? branch : undefined
+}
+
+/** Reads ticket `n` into `pane.shown`, or marks the shown one unreachable; true when GitHub answered. */
+async function load($: Engine, pane: Pane, n: number, branch: string | undefined): Promise<boolean> {
+  const issue = await readIssue($, n)
+  if (issue) pane.shown = { number: n, ...issue, isUnreachable: false, offBranch: offBranchOf(branch) }
+  else if (pane.shown) pane.shown = { ...pane.shown, isUnreachable: true }
+  return issue !== undefined
+}
+
 async function followBranch($: Engine, pane: Pane): Promise<void> {
   if (!pane.shown) return
   const branch = await currentBranch($)
   if (branch === pane.branchSeen) return
   pane.branchSeen = branch
   const n = findTicket(undefined, branch)
-  if (n === undefined) {
-    pane.shown = { ...pane.shown, offBranch: branch }
-  } else if (n === pane.shown.number) {
-    pane.shown = { ...pane.shown, offBranch: undefined }
-  } else {
-    const issue = await readIssue($, n)
-    pane.shown = issue ? { number: n, ...issue, isUnreachable: false } : { ...pane.shown, isUnreachable: true }
-  }
+  if (n === undefined || n === pane.shown.number) pane.shown = { ...pane.shown, offBranch: offBranchOf(branch) }
+  else await load($, pane, n, branch)
   await show($, pane)
 }
 
@@ -194,21 +202,14 @@ async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand
   const n = findTicket(ref, branch)
   if (n === undefined) return toast($, { kind: 'no-ticket' })
 
-  const issue = await readIssue($, n)
-  if (issue) {
-    const offBranch = findTicket(undefined, branch) === undefined ? branch : undefined
-    pane.shown = { number: n, ...issue, isUnreachable: false, offBranch }
-  } else if (pane.shown) {
-    pane.shown = { ...pane.shown, isUnreachable: true }
-  } else {
-    return toast($, { kind: 'unreachable', number: n })
-  }
+  const isRead = await load($, pane, n, branch)
+  if (!pane.shown) return toast($, { kind: 'unreachable', number: n })
   pane.branchSeen = branch
 
   const opened = await show($, pane)
-  pane.timer ??= $.clock.every(5000, () => void followBranch($, pane).catch(() => undefined))
+  pane.timer ??= $.clock.every(BRANCH_CHECK_MS, () => void followBranch($, pane).catch(() => undefined))
   if (!opened.isPlaced) return toast($, { kind: 'not-placed', reason: opened.reason ?? 'not placed', byCommand })
-  return issue ? `Ticket pane shows #${n}.` : `Couldn't reach GitHub for #${n}. The pane keeps #${pane.shown.number}.`
+  return isRead ? `Ticket pane shows #${n}.` : `Couldn't reach GitHub for #${n}. The pane keeps #${pane.shown.number}.`
 }
 
 function stop(pane: Pane): void {
