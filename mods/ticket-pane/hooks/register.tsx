@@ -183,10 +183,14 @@ async function followBranch($: Engine, pane: Pane): Promise<void> {
   if (!pane.shown) return
   const branch = await currentBranch($)
   if (branch === pane.branchSeen) return
-  pane.branchSeen = branch
   const n = findTicket(undefined, branch)
   if (n === undefined || n === pane.shown.number) pane.shown = { ...pane.shown, offBranch: offBranchOf(branch) }
-  else await load($, pane, n, branch)
+  // A failed fetch leaves the branch unseen, so the next check retries it.
+  else if (!(await load($, pane, n, branch))) {
+    await show($, pane)
+    return
+  }
+  pane.branchSeen = branch
   await show($, pane)
 }
 

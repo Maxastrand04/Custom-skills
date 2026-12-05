@@ -412,6 +412,20 @@ test('switching to a branch with another number retitles the pane', async ($, on
   expect(lastTitle(w)).toBe('Ticket #56')
 })
 
+test('a branch switch GitHub failed on swaps the ticket once GitHub answers', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  await start($)
+  await skill($, 'tdd-ticket')
+  w.branch = '56-fix-logout'
+  w.isGitHubDown = true
+  await clock.advance(5000)
+  expect(lastTitle(w)).toBe('Ticket #34')
+  w.isGitHubDown = false
+  await clock.advance(5000)
+  expect(lastTitle(w)).toBe('Ticket #56')
+})
+
 test('switching to a branch with no number keeps the shown ticket', async ($, on) => {
   const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
