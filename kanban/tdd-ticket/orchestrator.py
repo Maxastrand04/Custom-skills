@@ -9,13 +9,11 @@ from __future__ import annotations
 
 import fnmatch
 import json
-import os
 import re
-import subprocess
 import sys
-import time
 from dataclasses import dataclass
-from pathlib import Path
+
+from lib import github, session
 
 _GRILLED_ROUTE = [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
                   ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")]
@@ -25,44 +23,9 @@ _ROUTES = {
     "minor": [("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")],
 }
 _RETRY_MODEL = {"sonnet": "opus", "opus": "opus"}
-_BUDGET_USD = "5"
-# What a headless station may do without asking. Anything else is denied, and the
-# station halts naming it. A repo with another test command allows it in its own
-# .claude/settings.json, which the session also reads.
-_ALLOWED_TOOLS = (
-    # Skills and pr-ticket's fresh subagent.
-    "Skill", "Agent",
-    # Code in the project, and comment bodies written outside it.
-    "Edit(./**)", "Write(./**)", "Edit(//tmp/**)", "Write(//tmp/**)",
-    # Reading git.
-    "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)", "Bash(git show:*)",
-    "Bash(git blame:*)", "Bash(git branch:*)", "Bash(git rev-list:*)", "Bash(git rev-parse:*)",
-    "Bash(git fetch:*)",
-    # Writing git, on the ticket branch.
-    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "Bash(git checkout:*)",
-    "Bash(git restore:*)", "Bash(git worktree:*)",
-    # The ticket and its PR. No `gh api`, no merge, no close.
-    "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh pr view:*)",
-    "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh pr create:*)",
-    "Bash(gh pr comment:*)", "Bash(gh pr edit:*)", "Bash(gh pr ready:*)",
-    "Bash(gh pr reopen:*)", "Bash(gh repo view:*)",
-    # Common test runners.
-    "Bash(python3 -m unittest:*)", "Bash(python3 -m pytest:*)", "Bash(pytest:*)",
-    "Bash(uv run pytest:*)", "Bash(npm test:*)", "Bash(npm run test:*)", "Bash(pnpm test:*)",
-    "Bash(go test:*)", "Bash(cargo test:*)", "Bash(make test:*)",
-)
-# Deny wins over allow, so these cut the dangerous forms out of `git push:*` and `git checkout:*`.
-_DISALLOWED_TOOLS = ("Bash(git push --force:*)", "Bash(git push -f:*)",
-                     "Bash(git push --force-with-lease:*)", "Bash(git push --delete:*)",
-                     "AskUserQuestion")
-_CI_POLL_SECONDS = 30
-_CI_TIMEOUT_SECONDS = 30 * 60
-_NO_CHECKS_MESSAGE = "no checks reported"
 _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
           "       orchestrator.py run <issue> <branch> <level> "
           "[--resume <station> <step> <model>] [--answer <text>]...")
-_PROMPT_FILE = Path(__file__).with_name("subagent-prompt.md")
-_BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Guess", "Options")
 
 # Per station: (leg words it must write, leg words it may write).
 _STATION_LEGS = {
@@ -90,18 +53,6 @@ _LEG_LABELS = {
 }
 
 
-def _git(*args):
-    return subprocess.run(["git", *args], capture_output=True, text=True)
-
-
-def _gh(*args):
-    return subprocess.run(["gh", *args], capture_output=True, text=True)
-
-
-def _first_line(text):
-    return (text.strip().splitlines() or [""])[0]
-
-
 def _ticket_number(ticket):
     match = re.fullmatch(r"#?(\d+)", ticket) or re.fullmatch(
         r"https://github\.com/[^/]+/[^/]+/issues/(\d+)/?", ticket)
@@ -119,109 +70,12 @@ def _branch_from_ticket(body, title, number):
     return f"{number}-{slug}"
 
 
-def _block_start(lines):
-    starts = [i for i, line in enumerate(lines) if re.match(r"\s*Station\s+\S", line)]
-    if not starts or starts[-1] + len(_BLOCK_KEYS) > len(lines):
-        return None
-    return starts[-1]
-
-
-def _parse_block(text):
-    """The last result block in `text` as a dict of its eight fields, or None."""
-    lines = text.splitlines()
-    start = _block_start(lines)
-    if start is None:
-        return None
-    block = {}
-    for key, line in zip(_BLOCK_KEYS, lines[start:]):
-        match = re.match(rf"\s*{key}\s+(.*?)\s*$", line)
-        if not match:
-            return None
-        block[key] = match.group(1)
-    return block
-
-
-def _report_before_block(text):
-    lines = text.splitlines()
-    start = _block_start(lines)
-    return "\n".join(lines if start is None else lines[:start]).strip()
-
-
 def _is_test_path(path):
     parts = path.split("/")
     if any(p in ("test", "tests", "__tests__") for p in parts[:-1]):
         return True
     return any(fnmatch.fnmatch(parts[-1], pat)
                for pat in ("test_*", "*_test.*", "*.test.*", "*.spec.*"))
-
-
-def _open_pr(branch):
-    proc = _gh("pr", "list", "--head", branch, "--state", "open", "--json", "number,url")
-    prs = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else []
-    return prs[0] if prs else None
-
-
-def _default_branch():
-    """The repo's default branch name. Raises RuntimeError naming the failed `gh` call."""
-    proc = _gh("repo", "view", "--json", "defaultBranchRef")
-    if proc.returncode:
-        raise RuntimeError(f"gh repo view failed: {_first_line(proc.stderr)}")
-    return json.loads(proc.stdout)["defaultBranchRef"]["name"]
-
-
-def _fetch_head(branch):
-    """The commit `origin/<branch>` points at, or the default branch's when the branch
-    doesn't exist yet, as on a minor ticket before execute-ticket opens it."""
-    _git("fetch", "-q", "origin")
-    proc = _git("rev-parse", "--verify", "-q", f"origin/{branch}")
-    if proc.returncode == 0:
-        return proc.stdout.strip()
-    return _git("rev-parse", f"origin/{_default_branch()}").stdout.strip()
-
-
-def _finished_checks(pr_number):
-    """Every CI check on the PR's head commit once none is pending, or [] when it has none.
-    Raises RuntimeError naming the failed `gh` call, or when a check is still pending after the timeout."""
-    deadline = time.monotonic() + _CI_TIMEOUT_SECONDS
-    while True:
-        proc = _gh("pr", "checks", str(pr_number), "--json", "name,state,bucket")
-        if not proc.stdout.strip():
-            if _NO_CHECKS_MESSAGE in proc.stderr:
-                return []
-            raise RuntimeError(f"gh pr checks failed: {_first_line(proc.stderr)}")
-        checks = json.loads(proc.stdout)
-        if not any(check["bucket"] == "pending" for check in checks):
-            return checks
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"CI still pending after {_CI_TIMEOUT_SECONDS // 60} minutes")
-        time.sleep(_CI_POLL_SECONDS)
-
-
-def _session(model, prompt):
-    """One headless station run. Returns its final message, or "" when it crashed or spent its cap."""
-    try:
-        proc = subprocess.run(
-            ["claude", "-p", "--model", model, "--max-budget-usd", _BUDGET_USD,
-             "--allowedTools", *_ALLOWED_TOOLS, "--disallowedTools", *_DISALLOWED_TOOLS,
-             "--output-format", "json"],
-            input=prompt, capture_output=True, text=True)
-        return json.loads(proc.stdout).get("result") or ""
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
-def _prompt(station, issue, branch, step, answers):
-    """The prompt from subagent-prompt.md, its placeholders filled."""
-    _, wrapper, resume = _PROMPT_FILE.read_text().split("\n---\n")
-    for key, value in (("<station>", station), ("<N>", str(issue)), ("<branch>", branch),
-                       ("<project root>", os.getcwd())):
-        wrapper = wrapper.replace(key, value)
-    parts = [wrapper.strip(), "Option: orchestrated"]
-    if step or answers:
-        head, answer = re.search(r"```\n(.*)\n(.*)\n```", resume, re.S).groups()
-        parts.append("\n".join([head.replace("<Step>", step),
-                                *(answer.replace("<answer>", a) for a in answers)]))
-    return "\n\n".join(parts)
 
 
 def _halt(station, model, point, step="", evidence="", options=""):
@@ -322,9 +176,9 @@ def gate(ticket: str, branch: str | None = None) -> Gate:
     def stopped(line):
         return Gate(issue=number, level="", branch="", stop=line)
 
-    proc = _gh("issue", "view", str(number), "--json", "number,title,body,labels")
+    proc = github.gh("issue", "view", str(number), "--json", "number,title,body,labels")
     if proc.returncode:
-        return stopped(f"gh issue view {number} failed: {_first_line(proc.stderr)}")
+        return stopped(f"gh issue view {number} failed: {github.first_line(proc.stderr)}")
     issue = json.loads(proc.stdout)
     body, title = issue.get("body") or "", issue.get("title") or ""
     efforts = [label["name"].split(":", 1)[1] for label in issue.get("labels", [])
@@ -340,9 +194,9 @@ def gate(ticket: str, branch: str | None = None) -> Gate:
 
     if branch is None:
         branch = _branch_from_ticket(body, title, number)
-    proc = _gh("pr", "list", "--head", branch, "--state", "all", "--json", "number,state,url")
+    proc = github.gh("pr", "list", "--head", branch, "--state", "all", "--json", "number,state,url")
     if proc.returncode:
-        return stopped(f"gh pr list failed: {_first_line(proc.stderr)}")
+        return stopped(f"gh pr list failed: {github.first_line(proc.stderr)}")
     prs = json.loads(proc.stdout)
     if not any(pr["state"] == "OPEN" for pr in prs):
         for pr in prs:
@@ -354,14 +208,14 @@ def gate(ticket: str, branch: str | None = None) -> Gate:
                 return stopped(f"The PR for {branch} was closed as #{pr['number']}. "
                                "Reopen it or start a new ticket branch.")
 
-    proc = _git("fetch", "-q", "origin")
+    proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
-        return stopped(f"git fetch failed: {_first_line(proc.stderr)}")
-    if _git("rev-parse", "--verify", "-q", f"origin/{branch}").returncode:
+        return stopped(f"git fetch failed: {github.first_line(proc.stderr)}")
+    if github.git("rev-parse", "--verify", "-q", f"origin/{branch}").returncode:
         return Gate(issue=number, level=level, branch=branch, stop=None)
-    proc = _git("log", "--format=%s", f"origin/{branch}")
+    proc = github.git("log", "--format=%s", f"origin/{branch}")
     if proc.returncode:
-        return stopped(f"git log failed: {_first_line(proc.stderr)}")
+        return stopped(f"git log failed: {github.first_line(proc.stderr)}")
     subjects = proc.stdout.splitlines()
     start = f"chore: #{number} start"
     if start in subjects and subjects.index(start) > 0:
@@ -456,11 +310,11 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
     """
     if level not in _ROUTES:
         return Outcome(status="stop", point=f"Unknown level {level!r}. Use minor, medium or major.")
-    proc = _git("fetch", "-q", "origin")
+    proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
-        return Outcome(status="stop", point=f"git fetch failed: {_first_line(proc.stderr)}")
+        return Outcome(status="stop", point=f"git fetch failed: {github.first_line(proc.stderr)}")
     if resume is None and level != "minor":
-        head = _git("log", "-1", "--format=%s", f"origin/{branch}").stdout.strip()
+        head = github.git("log", "-1", "--format=%s", f"origin/{branch}").stdout.strip()
         if not re.fullmatch(rf"\w+: #{issue} architect red", head):
             return Outcome(status="stop",
                            point=f"origin/{branch} doesn't end in #{issue}'s architect red commit. "
@@ -478,18 +332,18 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
         attempt = 0
         while True:
             attempt += 1
-            before = _fetch_head(branch)
-            result = _session(model, _prompt(station, issue, branch, step, answers))
-            block = _parse_block(result)
+            before = github.fetch_head(branch)
+            result = session.run(model, session.prompt(station, issue, branch, step, answers))
+            block = session.parse_block(result)
 
             if station == "pr-ticket":
                 if block is None:
                     return _halt(station, model, "pr-ticket left no result block")
                 if block["Result"] != "green":
                     return _block_halt(station, model, block)
-                pr = _open_pr(branch)
+                pr = github.open_pr(branch)
                 return Outcome(status="done", pr_url=pr["url"] if pr else "",
-                               report=_report_before_block(result))
+                               report=session.report_before_block(result))
 
             verdict = validate(station, issue, branch, before, result)
             if block and block["Result"] == "halt" and not verdict.failures:
@@ -568,7 +422,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
     if station not in _STATION_LEGS:
         raise ValueError(f"no validation for station {station!r}")
     failures = []
-    block = _parse_block(result)
+    block = session.parse_block(result)
     if block is None:
         failures.append("no result block in the final message")
     elif block["Station"] != station:
@@ -578,11 +432,11 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
     elif block["Result"] == "halt":
         return Validation(failures=(), no_checks=False)
 
-    proc = _git("fetch", "-q", "origin")
+    proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
-        failures.append(f"git fetch failed: {_first_line(proc.stderr)}")
+        failures.append(f"git fetch failed: {github.first_line(proc.stderr)}")
     required, allowed = _STATION_LEGS[station]
-    subjects = _git("log", "--reverse", "--format=%s", f"{before}..origin/{branch}").stdout.splitlines()
+    subjects = github.git("log", "--reverse", "--format=%s", f"{before}..origin/{branch}").stdout.splitlines()
     legs = set()
     for subject in subjects:
         match = re.fullmatch(rf"\w+: #{issue} (.+)", subject)
@@ -593,12 +447,12 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
     failures.extend(f"no commit for {leg!r}" for leg in sorted(required - legs))
 
     no_checks = False
-    pr = _open_pr(branch)
+    pr = github.open_pr(branch)
     if pr is None:
         failures.append(f"no open ticket PR for {branch}")
     else:
         try:
-            checks = _finished_checks(pr["number"])
+            checks = github.finished_checks(pr["number"])
         except RuntimeError as error:
             failures.append(str(error))
         else:
@@ -606,7 +460,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
             failures.extend(f"CI check {check['name']} ended {check['state'].lower()}"
                             for check in checks if check["bucket"] not in ("pass", "skipping"))
 
-    changes = _git("diff", "--no-renames", "--name-status", before, f"origin/{branch}").stdout.splitlines()
+    changes = github.git("diff", "--no-renames", "--name-status", before, f"origin/{branch}").stdout.splitlines()
     deleted = []
     for change in changes:
         status, path = change.split("\t", 1)
@@ -614,19 +468,19 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
             failures.append(f"{path} changed; a PCR belongs to the user")
         elif path.startswith("docs/adr/"):
             found = (status == "A" and station in _RECORD_WRITERS
-                     and "**Status:** found" in _git("show", f"origin/{branch}:{path}").stdout)
+                     and "**Status:** found" in github.git("show", f"origin/{branch}:{path}").stdout)
             if not found:
                 failures.append(f"{path} changed without the found status from a record writer")
         if status == "D":
             deleted.append(path)
 
     try:
-        default = _default_branch()
+        default = github.default_branch()
     except RuntimeError as error:
         failures.append(str(error))
     else:
         for path in deleted:
-            if _is_test_path(path) and _git("cat-file", "-e", f"origin/{default}:{path}").returncode == 0:
+            if _is_test_path(path) and github.git("cat-file", "-e", f"origin/{default}:{path}").returncode == 0:
                 failures.append(f"deleted base test {path}")
 
     return Validation(failures=tuple(failures), no_checks=no_checks)

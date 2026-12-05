@@ -18,7 +18,6 @@ with the result block. It answers plain text, or JSON with
 """
 
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -31,10 +30,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("orchestrator", ROOT / "kanban/tdd-ticket/orchestrator.py")
-orc = importlib.util.module_from_spec(spec)
-sys.modules["orchestrator"] = orc
-spec.loader.exec_module(orc)
+sys.path.insert(0, str(ROOT / "kanban/tdd-ticket"))
+
+import orchestrator as orc  # noqa: E402
+from lib import github  # noqa: E402
 
 N = 7
 BRANCH = "7-add-widgets"
@@ -899,7 +898,7 @@ class ValidateTests(unittest.TestCase):
     def test_fails_a_check_pending_past_the_timeout(self):
         """A CI check still pending after the timeout fails."""
         self.w.set(checks={"*": [{"name": "tests", "state": "PENDING", "bucket": "pending"}]})
-        with mock.patch.object(orc, "_CI_TIMEOUT_SECONDS", 0), mock.patch.object(orc, "_CI_POLL_SECONDS", 0):
+        with mock.patch.object(github, "CI_TIMEOUT_SECONDS", 0), mock.patch.object(github, "CI_POLL_SECONDS", 0):
             failures = self.check("implement-ticket", f"feat: #{N} implement green").failures
         self.assertIn("CI still pending after 0 minutes", failures)
 
