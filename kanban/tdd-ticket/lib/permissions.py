@@ -1,8 +1,8 @@
 """What a headless station may do without asking.
 
-Anything not allowed is denied, and the station halts naming it. A repo with
-another test command allows it in its own .claude/settings.json, which the
-session also reads.
+Anything not allowed is denied, and the station halts naming it. Every rule
+the orchestrator needs lives here, a test command for another kind of project
+included. Never add one to a repo's .claude/settings.json for it. See ADR-0018.
 """
 
 ALLOWED_TOOLS = (
@@ -26,6 +26,8 @@ ALLOWED_TOOLS = (
     "Bash(python3 -m unittest:*)", "Bash(python3 -m pytest:*)", "Bash(pytest:*)",
     "Bash(uv run pytest:*)", "Bash(npm test:*)", "Bash(npm run test:*)", "Bash(pnpm test:*)",
     "Bash(go test:*)", "Bash(cargo test:*)", "Bash(make test:*)",
+    # Claude Code Mods.
+    "Bash(claude plugin test:*)",
 )
 
 # Deny wins over allow, so these cut the dangerous forms out of `git push:*`.
