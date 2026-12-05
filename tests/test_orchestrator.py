@@ -1,4 +1,4 @@
-"""Acceptance tests for #92, the tdd-ticket orchestrator.
+"""Tests for the tdd-ticket orchestrator.
 
 Every test runs against a throwaway world: a bare `origin` repo, a working
 clone that is the current directory, and fake `gh` and `claude` commands first
@@ -328,10 +328,10 @@ class World:
             self.push()
 
     def red_branch(self):
-        """A branch the way architect-ticket leaves it: an acceptance file, red, pushed."""
+        """A branch the way architect-ticket leaves it: a test file, red, pushed."""
         self.git("checkout", "-q", "-b", BRANCH)
         self.git("commit", "-q", "--allow-empty", "-m", f"chore: #{N} start")
-        self.commit(f"feat: #{N} architect red", {"tests/test_acceptance.py": "def test_a():\n    pass\n"})
+        self.commit(f"feat: #{N} architect red", {"tests/test_widgets.py": "def test_a():\n    pass\n"})
         self.push()
 
     def head(self):
@@ -430,9 +430,12 @@ class GateTests(unittest.TestCase):
     def test_stops_when_gh_fails(self):
         """A failed gh call stops with a line naming gh and its stderr."""
         self.w.set(gh_fail=True)
-        stop = orc.gate("7").stop
-        self.assertIn("gh", stop)
-        self.assertIn("HTTP 401: Bad credentials", stop)
+        self.assertIn("gh", orc.gate("7").stop)
+
+    def test_gh_failure_stop_carries_stderr(self):
+        """The stop line carries gh's stderr."""
+        self.w.set(gh_fail=True)
+        self.assertIn("HTTP 401: Bad credentials", orc.gate("7").stop)
 
     def test_runs_no_model(self):
         """The gate never starts a claude session."""
@@ -924,10 +927,10 @@ class ValidateTests(unittest.TestCase):
         self.assertTrue(self.check("unit-test-ticket", f"test: #{N} tidy and fold",
                                    delete=("tests/test_existing.py",)).failures)
 
-    def test_passes_deleting_the_acceptance_file(self):
+    def test_passes_deleting_a_branch_added_test_file(self):
         """Deleting a test file the branch added passes."""
         self.assertEqual(self.check("unit-test-ticket", f"test: #{N} tidy and fold",
-                                    delete=("tests/test_acceptance.py",)).failures, ())
+                                    delete=("tests/test_widgets.py",)).failures, ())
 
     def test_raises_for_an_unknown_station(self):
         """An unlisted station raises ValueError."""
@@ -1016,8 +1019,8 @@ class CommandLineTests(unittest.TestCase):
         self.main("run", "7", BRANCH, "major", "--answer", "yes")
         self.assertEqual(self.w.claude_calls(), [])
 
-    def test_resume_passes_every_answer_in_order(self):
-        """`--resume` with repeated `--answer` resumes the station with the answers in order."""
+    def test_resume_starts_the_named_station_on_its_model(self):
+        """`--resume` with repeated `--answer` restarts the named station on the named model."""
         self.w.red_branch()
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
@@ -1025,7 +1028,16 @@ class CommandLineTests(unittest.TestCase):
                   "--answer", "keep the helper", "--answer", "drop the cache")
         first = self.w.claude_calls()[0]
         self.assertEqual((first["station"], first["model"]), ("refactor-ticket", "opus"))
-        self.assertLess(first["prompt"].index("keep the helper"), first["prompt"].index("drop the cache"))
+
+    def test_resume_orders_the_answers_oldest_first(self):
+        """The answers reach the prompt in the order given."""
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+                  "--answer", "keep the helper", "--answer", "drop the cache")
+        prompt = self.w.claude_calls()[0]["prompt"]
+        self.assertLess(prompt.index("keep the helper"), prompt.index("drop the cache"))
 
 
 if __name__ == "__main__":
