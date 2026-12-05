@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from lib.permissions import ALLOWED_TOOLS, DISALLOWED_TOOLS
+from lib.permissions import ADDED_DIRS, ALLOWED_TOOLS, DISALLOWED_TOOLS
 
 _BUDGET_USD = "5"
 _PROMPT_FILE = Path(__file__).parent.parent / "subagent-prompt.md"
@@ -18,6 +18,7 @@ def run(model, prompt):
     try:
         proc = subprocess.run(
             ["claude", "-p", "--model", model, "--max-budget-usd", _BUDGET_USD,
+             *(arg for folder in ADDED_DIRS for arg in ("--add-dir", folder)),
              "--allowedTools", *ALLOWED_TOOLS, "--disallowedTools", *DISALLOWED_TOOLS,
              "--output-format", "json"],
             input=prompt, capture_output=True, text=True)

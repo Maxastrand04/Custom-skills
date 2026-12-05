@@ -518,6 +518,23 @@ class RunRouteTests(unittest.TestCase):
         self.assertTrue(all({"--allowedTools", "--disallowedTools", "Bash(git push --force:*)"}
                             <= set(c["argv"]) for c in self.w.claude_calls()))
 
+    def test_every_station_is_denied_plain_rm(self):
+        """Every station's session denies plain rm, so a delete goes through git rm."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            argv = call["argv"]
+            denied = argv[argv.index("--disallowedTools") + 1:]
+            self.assertIn("Bash(rm:*)", denied)
+
+    def test_every_station_can_read_installed_skills(self):
+        """Every station's session adds the installed skills folder, so a skill reads its siblings' files."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all(any(c["argv"][i:i + 2] == ["--add-dir", "~/.claude/skills"]
+                                for i in range(len(c["argv"])))
+                            for c in self.w.claude_calls()))
+
     def test_every_station_is_told_a_denied_tool_is_a_halt(self):
         """Every station's prompt says a denied tool call ends in a halt."""
         self.w.red_branch()

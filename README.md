@@ -211,6 +211,7 @@ behaviour/         wording and interview rules other skills borrow
 schoolwork/        study skills, install.sh only
 vim-bindings/      prompts run by Zed keys, install.sh only
 archive/           retired, never installed
+mods/              Claude Code Mods, load one with claude --plugin-dir mods/<name>
 config/            my settings, hooks, and instruction files, reference only
 ```
 
