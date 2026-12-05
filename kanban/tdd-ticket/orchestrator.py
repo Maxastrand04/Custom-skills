@@ -17,33 +17,34 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-ROUTES = {
-    "medium": [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
-               ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")],
-    "major": [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
-              ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")],
+_GRILLED_ROUTE = [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
+                  ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")]
+_ROUTES = {
+    "medium": _GRILLED_ROUTE,
+    "major": _GRILLED_ROUTE,
     "minor": [("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")],
 }
-RETRY_MODEL = {"sonnet": "opus", "opus": "opus"}
-BUDGET_USD = "5"
-CI_POLL_SECONDS = 30
-USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
-         "       orchestrator.py run <issue> <branch> <level> "
-         "[--resume <station> <step> <model>] [--answer <text>]...")
-PROMPT_FILE = Path(__file__).with_name("subagent-prompt.md")
-BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Guess", "Options")
+_RETRY_MODEL = {"sonnet": "opus", "opus": "opus"}
+_BUDGET_USD = "5"
+_CI_POLL_SECONDS = 30
+_NO_CHECKS_MESSAGE = "no checks reported"
+_USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
+          "       orchestrator.py run <issue> <branch> <level> "
+          "[--resume <station> <step> <model>] [--answer <text>]...")
+_PROMPT_FILE = Path(__file__).with_name("subagent-prompt.md")
+_BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Guess", "Options")
 
 # Per station: (leg words it must write, leg words it may write).
-STATION_LEGS = {
+_STATION_LEGS = {
     "implement-ticket": ({"implement green"}, {"implement green"}),
     "refactor-ticket": ({"refactor"}, {"refactor", "regression", "spec gap", "module halt"}),
     "unit-test-ticket": ({"tidy and fold"}, {"tidy and fold"}),
     "execute-ticket": ({"red", "green"}, {"start", "red", "green", "refactor"}),
     "review-diff": (set(), {"work before review", "smells and records", "spec drift"}),
 }
-RECORD_WRITERS = {"refactor-ticket", "review-diff", "execute-ticket"}
+_RECORD_WRITERS = {"refactor-ticket", "review-diff", "execute-ticket"}
 # Leg words on a branch's newest commit, to the phrase and station `gate` reports.
-LEG_LABELS = {
+_LEG_LABELS = {
     "architect red": ("red", "architect-ticket"),
     "implement green": ("green", "implement-ticket"),
     "refactor": ("refactor", "refactor-ticket"),
@@ -90,7 +91,7 @@ def _branch_from_ticket(body, title, number):
 
 def _block_start(lines):
     starts = [i for i, line in enumerate(lines) if re.match(r"\s*Station\s+\S", line)]
-    if not starts or starts[-1] + len(BLOCK_KEYS) > len(lines):
+    if not starts or starts[-1] + len(_BLOCK_KEYS) > len(lines):
         return None
     return starts[-1]
 
@@ -102,7 +103,7 @@ def _parse_block(text):
     if start is None:
         return None
     block = {}
-    for key, line in zip(BLOCK_KEYS, lines[start:]):
+    for key, line in zip(_BLOCK_KEYS, lines[start:]):
         match = re.match(rf"\s*{key}\s+(.*?)\s*$", line)
         if not match:
             return None
@@ -131,27 +132,43 @@ def _open_pr(branch):
 
 
 def _default_branch():
-    """The repo's default branch name and "", or "" and the failed `gh` call's error line."""
+    """The repo's default branch name. Raises RuntimeError naming the failed `gh` call."""
     proc = _gh("repo", "view", "--json", "defaultBranchRef")
     if proc.returncode:
-        return "", f"gh repo view failed: {_first_line(proc.stderr)}"
-    return json.loads(proc.stdout)["defaultBranchRef"]["name"], ""
+        raise RuntimeError(f"gh repo view failed: {_first_line(proc.stderr)}")
+    return json.loads(proc.stdout)["defaultBranchRef"]["name"]
 
 
 def _fetch_head(branch):
+    """The commit `origin/<branch>` points at, or the default branch's when the branch
+    doesn't exist yet, as on a minor ticket before execute-ticket opens it."""
     _git("fetch", "-q", "origin")
     proc = _git("rev-parse", "--verify", "-q", f"origin/{branch}")
     if proc.returncode == 0:
         return proc.stdout.strip()
-    # A minor ticket's branch doesn't exist until execute-ticket opens it from the default branch.
-    return _git("rev-parse", f"origin/{_default_branch()[0]}").stdout.strip()
+    return _git("rev-parse", f"origin/{_default_branch()}").stdout.strip()
+
+
+def _finished_checks(pr_number):
+    """Every CI check on the PR's head commit once none is pending, or [] when it has none.
+    Raises RuntimeError naming the failed `gh` call."""
+    while True:
+        proc = _gh("pr", "checks", str(pr_number), "--json", "name,state,bucket")
+        if not proc.stdout.strip():
+            if _NO_CHECKS_MESSAGE in proc.stderr:
+                return []
+            raise RuntimeError(f"gh pr checks failed: {_first_line(proc.stderr)}")
+        checks = json.loads(proc.stdout)
+        if not any(check["bucket"] == "pending" for check in checks):
+            return checks
+        time.sleep(_CI_POLL_SECONDS)
 
 
 def _session(model, prompt):
     """One headless station run. Returns its final message, or "" when it crashed or spent its cap."""
     try:
         proc = subprocess.run(
-            ["claude", "-p", "--model", model, "--max-budget-usd", BUDGET_USD,
+            ["claude", "-p", "--model", model, "--max-budget-usd", _BUDGET_USD,
              "--output-format", "json"],
             input=prompt, capture_output=True, text=True)
         return json.loads(proc.stdout).get("result") or ""
@@ -161,7 +178,7 @@ def _session(model, prompt):
 
 def _prompt(station, issue, branch, step, answers):
     """The prompt from subagent-prompt.md, its placeholders filled."""
-    _, wrapper, resume = PROMPT_FILE.read_text().split("\n---\n")
+    _, wrapper, resume = _PROMPT_FILE.read_text().split("\n---\n")
     for key, value in (("<station>", station), ("<N>", str(issue)), ("<branch>", branch),
                        ("<project root>", os.getcwd())):
         wrapper = wrapper.replace(key, value)
@@ -178,11 +195,15 @@ def _halt(station, model, point, step="", evidence="", options=""):
                    evidence=evidence, options=options, model=model)
 
 
+def _block_halt(station, model, block):
+    return _halt(station, model, block["Point"], block["Step"], block["Evidence"], block["Options"])
+
+
 def _run_command(args):
     try:
         issue = int(args[0])
     except ValueError:
-        print(USAGE, file=sys.stderr)
+        print(_USAGE, file=sys.stderr)
         return 2
     branch, level = args[1], args[2]
     resume_args, answers = None, []
@@ -195,10 +216,10 @@ def _run_command(args):
             answers.append(args[i + 1])
             i += 2
         else:
-            print(USAGE, file=sys.stderr)
+            print(_USAGE, file=sys.stderr)
             return 2
     if answers and resume_args is None:
-        print(USAGE, file=sys.stderr)
+        print(_USAGE, file=sys.stderr)
         return 2
     resume = None
     if resume_args:
@@ -307,7 +328,7 @@ def gate(ticket: str, branch: str | None = None) -> Gate:
     start = f"chore: #{number} start"
     if start in subjects and subjects.index(start) > 0:
         match = re.match(rf"\w+: #{number} (.+)$", subjects[0])
-        label = LEG_LABELS.get(match.group(1)) if match else None
+        label = _LEG_LABELS.get(match.group(1)) if match else None
         leg = f"{label[0]}, by `{label[1]}`" if label else "an unknown leg"
         return stopped(f"#{number}'s branch already reached {leg}. "
                        "tdd-ticket doesn't resume an interrupted run.")
@@ -395,7 +416,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
     writes no state file. Never raises for a station's failure; a crash, a
     missing result block or a spent cap is a failed validation.
     """
-    if level not in ROUTES:
+    if level not in _ROUTES:
         return Outcome(status="stop", point=f"Unknown level {level!r}. Use minor, medium or major.")
     proc = _git("fetch", "-q", "origin")
     if proc.returncode:
@@ -407,7 +428,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
                            point=f"origin/{branch} doesn't end in #{issue}'s architect red commit. "
                                  "Run /architect-ticket first.")
 
-    route = ROUTES[level]
+    route = _ROUTES[level]
     first = [station for station, _ in route].index(resume.station) if resume else 0
     for index in range(first, len(route)):
         station, model = route[index]
@@ -424,11 +445,10 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
             block = _parse_block(result)
 
             if station == "pr-ticket":
-                if block is None or block["Result"] != "green":
-                    if block is None:
-                        return _halt(station, model, "pr-ticket left no result block")
-                    return _halt(station, model, block["Point"], block["Step"],
-                                 block["Evidence"], block["Options"])
+                if block is None:
+                    return _halt(station, model, "pr-ticket left no result block")
+                if block["Result"] != "green":
+                    return _block_halt(station, model, block)
                 pr = _open_pr(branch)
                 return Outcome(status="done", pr_url=pr["url"] if pr else "",
                                report=_report_before_block(result))
@@ -437,15 +457,14 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
             if block and block["Result"] == "halt" and not verdict.failures:
                 if level == "minor" and station == "execute-ticket":
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
-                return _halt(station, model, block["Point"], block["Step"],
-                             block["Evidence"], block["Options"])
+                return _block_halt(station, model, block)
             if verdict.no_checks:
                 return _halt(station, model, "the ticket PR's head commit has no CI checks")
             if not verdict.failures:
                 break
             if attempt == 1:
                 step = block["Step"] if block else ""
-                model = RETRY_MODEL[model]
+                model = _RETRY_MODEL[model]
                 continue
             return _halt(station, model, f"{station} failed validation twice",
                          step=block["Step"] if block else "", evidence="; ".join(verdict.failures))
@@ -507,7 +526,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
 
     Raises ValueError for a station not listed above.
     """
-    if station not in STATION_LEGS:
+    if station not in _STATION_LEGS:
         raise ValueError(f"no validation for station {station!r}")
     failures = []
     block = _parse_block(result)
@@ -523,7 +542,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
     proc = _git("fetch", "-q", "origin")
     if proc.returncode:
         failures.append(f"git fetch failed: {_first_line(proc.stderr)}")
-    required, allowed = STATION_LEGS[station]
+    required, allowed = _STATION_LEGS[station]
     subjects = _git("log", "--reverse", "--format=%s", f"{before}..origin/{branch}").stdout.splitlines()
     legs = set()
     for subject in subjects:
@@ -539,24 +558,14 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
     if pr is None:
         failures.append(f"no open ticket PR for {branch}")
     else:
-        while True:
-            proc = _gh("pr", "checks", str(pr["number"]), "--json", "name,state,bucket")
-            if not proc.stdout.strip():
-                if "no checks reported" in proc.stderr:
-                    no_checks = True
-                else:
-                    failures.append(f"gh pr checks failed: {_first_line(proc.stderr)}")
-                break
-            checks = json.loads(proc.stdout)
-            if not checks:
-                no_checks = True
-                break
-            if any(check["bucket"] == "pending" for check in checks):
-                time.sleep(CI_POLL_SECONDS)
-                continue
+        try:
+            checks = _finished_checks(pr["number"])
+        except RuntimeError as error:
+            failures.append(str(error))
+        else:
+            no_checks = not checks
             failures.extend(f"CI check {check['name']} ended {check['state'].lower()}"
                             for check in checks if check["bucket"] not in ("pass", "skipping"))
-            break
 
     changes = _git("diff", "--no-renames", "--name-status", before, f"origin/{branch}").stdout.splitlines()
     deleted = []
@@ -565,16 +574,17 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
         if path.startswith("docs/pcr/"):
             failures.append(f"{path} changed; a PCR belongs to the user")
         elif path.startswith("docs/adr/"):
-            found = (status == "A" and station in RECORD_WRITERS
+            found = (status == "A" and station in _RECORD_WRITERS
                      and "**Status:** found" in _git("show", f"origin/{branch}:{path}").stdout)
             if not found:
                 failures.append(f"{path} changed without the found status from a record writer")
         if status == "D":
             deleted.append(path)
 
-    default, error = _default_branch()
-    if error:
-        failures.append(error)
+    try:
+        default = _default_branch()
+    except RuntimeError as error:
+        failures.append(str(error))
     else:
         for path in deleted:
             if _is_test_path(path) and _git("cat-file", "-e", f"origin/{default}:{path}").returncode == 0:
@@ -616,11 +626,9 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["run"] and len(argv) >= 4:
         return _run_command(argv[1:])
-    print(USAGE, file=sys.stderr)
+    print(_USAGE, file=sys.stderr)
     return 2
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.exit(main(sys.argv[1:]))
