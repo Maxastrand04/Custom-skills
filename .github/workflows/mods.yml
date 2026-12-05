@@ -1,0 +1,28 @@
+name: Test mods
+
+on:
+  pull_request:
+    paths:
+      - 'mods/**'
+      - '.github/workflows/mods.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: mods-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Pinned: the test kit and the Mod's API come with the binary, so a new
+      # release can change what passes.
+      - run: npm install -g @anthropic-ai/claude-code@2.1.337
+      - run: claude plugin test mods/ticket-pane
