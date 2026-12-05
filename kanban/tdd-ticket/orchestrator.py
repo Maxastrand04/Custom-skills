@@ -7,7 +7,200 @@ Nothing here answers a halt. See ADR-0014, ADR-0015 and ADR-0016.
 
 from __future__ import annotations
 
+import fnmatch
+import json
+import re
+import subprocess
+import sys
+import time
 from dataclasses import dataclass
+
+ROUTES = {
+    "medium": [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
+               ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")],
+    "major": [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
+              ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")],
+    "minor": [("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")],
+}
+RETRY_MODEL = {"sonnet": "opus", "opus": "opus"}
+BUDGET_USD = "5"
+CI_POLL_SECONDS = 30
+USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
+         "       orchestrator.py run <issue> <branch> <level> "
+         "[--resume <station> <step> <model>] [--answer <text>]...")
+BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Guess", "Options")
+
+# Per station: (leg words it must write, leg words it may write).
+STATION_LEGS = {
+    "implement-ticket": ({"implement green"}, {"implement green"}),
+    "refactor-ticket": ({"refactor"}, {"refactor", "regression", "spec gap", "module halt"}),
+    "unit-test-ticket": ({"tidy and fold"}, {"tidy and fold"}),
+    "execute-ticket": ({"red", "green"}, {"red", "green", "refactor"}),
+    "review-diff": (set(), {"work before review", "smells and records", "spec drift"}),
+}
+RECORD_WRITERS = {"refactor-ticket", "review-diff", "execute-ticket"}
+# Leg words on a branch's newest commit, to the phrase and station `gate` reports.
+LEG_LABELS = {
+    "architect red": ("red", "architect-ticket"),
+    "implement green": ("green", "implement-ticket"),
+    "refactor": ("refactor", "refactor-ticket"),
+    "regression": ("regression", "refactor-ticket"),
+    "spec gap": ("spec gap", "refactor-ticket"),
+    "module halt": ("module halt", "refactor-ticket"),
+    "tidy and fold": ("tidy and fold", "unit-test-ticket"),
+    "red": ("red", "execute-ticket"),
+    "green": ("green", "execute-ticket"),
+    "work before review": ("work before review", "review-diff"),
+    "smells and records": ("smells and records", "review-diff"),
+    "spec drift": ("spec drift", "review-diff"),
+}
+
+
+def _git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True)
+
+
+def _gh(*args):
+    return subprocess.run(["gh", *args], capture_output=True, text=True)
+
+
+def _first_line(text):
+    return (text.strip().splitlines() or [""])[0]
+
+
+def _ticket_number(ticket):
+    match = re.fullmatch(r"#?(\d+)", ticket) or re.fullmatch(
+        r"https://github\.com/[^/]+/[^/]+/issues/(\d+)/?", ticket)
+    if not match:
+        raise ValueError(f"not an issue reference: {ticket!r}")
+    return int(match.group(1))
+
+
+def _branch_from_ticket(body, title, number):
+    section = re.search(r"^## Branch\s*$(.*?)(?=^## |\Z)", body, re.M | re.S)
+    code = section and re.search(r"`([^`]+)`", section.group(1))
+    if code:
+        return re.sub(r"<[^>]*>", str(number), code.group(1), count=1)
+    slug = re.sub(r"[^a-z0-9]+", "-", re.sub(r"^\w+:\s*", "", title).lower()).strip("-")
+    return f"{number}-{slug}"
+
+
+def _block_start(lines):
+    starts = [i for i, line in enumerate(lines) if re.match(r"\s*Station\s+\S", line)]
+    if not starts or starts[-1] + len(BLOCK_KEYS) > len(lines):
+        return None
+    return starts[-1]
+
+
+def _parse_block(text):
+    """The last result block in `text` as a dict of its eight fields, or None."""
+    lines = text.splitlines()
+    start = _block_start(lines)
+    if start is None:
+        return None
+    block = {}
+    for key, line in zip(BLOCK_KEYS, lines[start:]):
+        match = re.match(rf"\s*{key}\s+(.*?)\s*$", line)
+        if not match:
+            return None
+        block[key] = match.group(1)
+    return block
+
+
+def _report_before_block(text):
+    lines = text.splitlines()
+    start = _block_start(lines)
+    return "\n".join(lines if start is None else lines[:start]).strip()
+
+
+def _is_test_path(path):
+    parts = path.split("/")
+    if any(p in ("test", "tests", "__tests__") for p in parts[:-1]):
+        return True
+    return any(fnmatch.fnmatch(parts[-1], pat)
+               for pat in ("test_*", "*_test.*", "*.test.*", "*.spec.*"))
+
+
+def _open_pr(branch):
+    proc = _gh("pr", "list", "--head", branch, "--state", "open", "--json", "number,url")
+    prs = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else []
+    return prs[0] if prs else None
+
+
+def _fetch_head(branch):
+    _git("fetch", "-q", "origin")
+    return _git("rev-parse", f"origin/{branch}").stdout.strip()
+
+
+def _session(model, prompt):
+    """One headless station run. Returns its final message, or "" when it crashed or spent its cap."""
+    try:
+        proc = subprocess.run(
+            ["claude", "-p", "--model", model, "--max-budget-usd", BUDGET_USD,
+             "--output-format", "json"],
+            input=prompt, capture_output=True, text=True)
+        return json.loads(proc.stdout).get("result") or ""
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _prompt(station, issue, branch, step, answers):
+    lines = [
+        f"Invoke the `{station}` skill through the Skill tool for ticket #{issue} "
+        f"on branch `{branch}` in the current directory.",
+        "Option: orchestrated",
+    ]
+    if step:
+        lines.append(f"Resume at step: {step}. Earlier steps are done.")
+    if answers:
+        lines.append("Answers the user gave this station, oldest first:")
+        lines.extend(f"- {answer}" for answer in answers)
+    lines.append("End with the result block the orchestrator expects.")
+    return "\n".join(lines)
+
+
+def _halt(station, model, point, step="", evidence="", options=""):
+    return Outcome(status="halt", station=station, step=step, point=point,
+                   evidence=evidence, options=options, model=model)
+
+
+def _run_command(args):
+    try:
+        issue = int(args[0])
+    except ValueError:
+        print(USAGE, file=sys.stderr)
+        return 2
+    branch, level = args[1], args[2]
+    resume_args, answers = None, []
+    i = 3
+    while i < len(args):
+        if args[i] == "--resume" and resume_args is None and i + 3 < len(args):
+            resume_args = args[i + 1:i + 4]
+            i += 4
+        elif args[i] == "--answer" and i + 1 < len(args):
+            answers.append(args[i + 1])
+            i += 2
+        else:
+            print(USAGE, file=sys.stderr)
+            return 2
+    if answers and resume_args is None:
+        print(USAGE, file=sys.stderr)
+        return 2
+    resume = None
+    if resume_args:
+        resume = Resume(station=resume_args[0], step=resume_args[1], answers=tuple(answers),
+                        model=resume_args[2])
+    outcome = run(issue, branch, level, resume)
+    rows = [("PR", outcome.pr_url), ("Station", outcome.station), ("Step", outcome.step),
+            ("Point", outcome.point), ("Evidence", outcome.evidence),
+            ("Options", outcome.options), ("Model", outcome.model)]
+    print(f"{'Status':<10}{outcome.status}")
+    for name, value in rows:
+        if value:
+            print(f"{name:<10}{value}")
+    if outcome.report:
+        print(outcome.report)
+    return {"done": 0, "stop": 1, "halt": 3, "not minor": 4}[outcome.status]
 
 
 @dataclass(frozen=True)
@@ -51,7 +244,60 @@ def gate(ticket: str, branch: str | None = None) -> Gate:
 
     Raises ValueError when `ticket` is none of the three reference forms.
     """
-    raise NotImplementedError
+    number = _ticket_number(ticket)
+
+    def stopped(line):
+        return Gate(issue=number, level="", branch="", stop=line)
+
+    proc = _gh("issue", "view", str(number), "--json", "number,title,body,labels")
+    if proc.returncode:
+        return stopped(f"gh issue view {number} failed: {_first_line(proc.stderr)}")
+    issue = json.loads(proc.stdout)
+    body, title = issue.get("body") or "", issue.get("title") or ""
+    efforts = [label["name"].split(":", 1)[1] for label in issue.get("labels", [])
+               if label["name"].startswith("effort:")]
+    if "trivial" in efforts:
+        return stopped("This ticket is labelled trivial because no test covers it. "
+                       "Run a supervised session instead.")
+    level = next((e for e in efforts if e in ("minor", "medium", "major")), "")
+    if not level:
+        return stopped(f"#{number} has no effort label. Label it per ticket-shapes.md and start again.")
+    if re.search(r"^## Question\b", body, re.M) and not re.search(r"^## Spec\b", body, re.M):
+        return stopped(f"#{number} is a question ticket. Nothing to implement.")
+
+    if branch is None:
+        branch = _branch_from_ticket(body, title, number)
+    proc = _gh("pr", "list", "--head", branch, "--state", "all", "--json", "number,state,url")
+    if proc.returncode:
+        return stopped(f"gh pr list failed: {_first_line(proc.stderr)}")
+    prs = json.loads(proc.stdout)
+    if not any(pr["state"] == "OPEN" for pr in prs):
+        for pr in prs:
+            if pr["state"] == "MERGED":
+                return stopped(f"The PR for {branch} merged as #{pr['number']}. "
+                               "More work needs a new ticket and branch.")
+        for pr in prs:
+            if pr["state"] == "CLOSED":
+                return stopped(f"The PR for {branch} was closed as #{pr['number']}. "
+                               "Reopen it or start a new ticket branch.")
+
+    proc = _git("fetch", "-q", "origin")
+    if proc.returncode:
+        return stopped(f"git fetch failed: {_first_line(proc.stderr)}")
+    if _git("rev-parse", "--verify", "-q", f"origin/{branch}").returncode:
+        return Gate(issue=number, level=level, branch=branch, stop=None)
+    proc = _git("log", "--format=%s", f"origin/{branch}")
+    if proc.returncode:
+        return stopped(f"git log failed: {_first_line(proc.stderr)}")
+    subjects = proc.stdout.splitlines()
+    start = f"chore: #{number} start"
+    if start in subjects and subjects.index(start) > 0:
+        match = re.match(rf"\w+: #{number} (.+)$", subjects[0])
+        label = LEG_LABELS.get(match.group(1)) if match else None
+        leg = f"{label[0]}, by `{label[1]}`" if label else "an unknown leg"
+        return stopped(f"#{number}'s branch already reached {leg}. "
+                       "tdd-ticket doesn't resume an interrupted run.")
+    return Gate(issue=number, level=level, branch=branch, stop=None)
 
 
 @dataclass(frozen=True)
@@ -135,7 +381,61 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
     writes no state file. Never raises for a station's failure; a crash, a
     missing result block or a spent cap is a failed validation.
     """
-    raise NotImplementedError
+    if level not in ROUTES:
+        return Outcome(status="stop", point=f"Unknown level {level!r}. Use minor, medium or major.")
+    proc = _git("fetch", "-q", "origin")
+    if proc.returncode:
+        return Outcome(status="stop", point=f"git fetch failed: {_first_line(proc.stderr)}")
+    if resume is None and level != "minor":
+        head = _git("log", "-1", "--format=%s", f"origin/{branch}").stdout.strip()
+        if not re.fullmatch(rf"\w+: #{issue} architect red", head):
+            return Outcome(status="stop",
+                           point=f"origin/{branch} doesn't end in #{issue}'s architect red commit. "
+                                 "Run /architect-ticket first.")
+
+    route = ROUTES[level]
+    first = [station for station, _ in route].index(resume.station) if resume else 0
+    for index in range(first, len(route)):
+        station, model = route[index]
+        resumed = resume is not None and index == first
+        step = resume.step if resumed else ""
+        answers = resume.answers if resumed else ()
+        if resumed:
+            model = resume.model
+        attempt = 0
+        while True:
+            attempt += 1
+            before = _fetch_head(branch)
+            result = _session(model, _prompt(station, issue, branch, step, answers))
+            block = _parse_block(result)
+
+            if station == "pr-ticket":
+                if block is None or block["Result"] != "green":
+                    if block is None:
+                        return _halt(station, model, "pr-ticket left no result block")
+                    return _halt(station, model, block["Point"], block["Step"],
+                                 block["Evidence"], block["Options"])
+                pr = _open_pr(branch)
+                return Outcome(status="done", pr_url=pr["url"] if pr else "",
+                               report=_report_before_block(result))
+
+            verdict = validate(station, issue, branch, before, result)
+            if block and block["Result"] == "halt" and not verdict.failures:
+                if level == "minor" and station == "execute-ticket":
+                    return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
+                return _halt(station, model, block["Point"], block["Step"],
+                             block["Evidence"], block["Options"])
+            if verdict.no_checks:
+                return _halt(station, model, "the ticket PR's head commit has no CI checks")
+            if not verdict.failures:
+                break
+            if attempt == 1:
+                step = block["Step"] if block else ""
+                model = RETRY_MODEL[model]
+                continue
+            return _halt(station, model, f"{station} failed validation twice",
+                         step=block["Step"] if block else "", evidence="; ".join(verdict.failures))
+    return Outcome(status="stop", point="the route ended without a pr-ticket report")
 
 
 @dataclass(frozen=True)
@@ -192,7 +492,81 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
 
     Raises ValueError for a station not listed above.
     """
-    raise NotImplementedError
+    if station not in STATION_LEGS:
+        raise ValueError(f"no validation for station {station!r}")
+    failures = []
+    block = _parse_block(result)
+    if block is None:
+        failures.append("no result block in the final message")
+    elif block["Station"] != station:
+        failures.append(f"result block names {block['Station']}, not {station}")
+    elif block["Result"] not in ("green", "halt"):
+        failures.append(f"result block says {block['Result']!r}, not green or halt")
+    elif block["Result"] == "halt":
+        return Validation(failures=(), no_checks=False)
+
+    proc = _git("fetch", "-q", "origin")
+    if proc.returncode:
+        failures.append(f"git fetch failed: {_first_line(proc.stderr)}")
+    required, allowed = STATION_LEGS[station]
+    subjects = _git("log", "--reverse", "--format=%s", f"{before}..origin/{branch}").stdout.splitlines()
+    legs = set()
+    for subject in subjects:
+        match = re.fullmatch(rf"\w+: #{issue} (.+)", subject)
+        if match and match.group(1) in allowed:
+            legs.add(match.group(1))
+        else:
+            failures.append(f"commit {subject!r} is not one {station} writes")
+    failures.extend(f"no commit for {leg!r}" for leg in sorted(required - legs))
+
+    no_checks = False
+    pr = _open_pr(branch)
+    if pr is None:
+        failures.append(f"no open ticket PR for {branch}")
+    else:
+        while True:
+            proc = _gh("pr", "checks", str(pr["number"]), "--json", "name,state,bucket")
+            if not proc.stdout.strip():
+                if "no checks reported" in proc.stderr:
+                    no_checks = True
+                else:
+                    failures.append(f"gh pr checks failed: {_first_line(proc.stderr)}")
+                break
+            checks = json.loads(proc.stdout)
+            if not checks:
+                no_checks = True
+                break
+            if any(check["bucket"] == "pending" for check in checks):
+                time.sleep(CI_POLL_SECONDS)
+                continue
+            failures.extend(f"CI check {check['name']} ended {check['state'].lower()}"
+                            for check in checks if check["bucket"] not in ("pass", "skipping"))
+            break
+
+    changes = _git("diff", "--no-renames", "--name-status", before, f"origin/{branch}").stdout.splitlines()
+    deleted = []
+    for change in changes:
+        status, path = change.split("\t", 1)
+        if path.startswith("docs/pcr/"):
+            failures.append(f"{path} changed; a PCR belongs to the user")
+        elif path.startswith("docs/adr/"):
+            found = (status == "A" and station in RECORD_WRITERS
+                     and "**Status:** found" in _git("show", f"origin/{branch}:{path}").stdout)
+            if not found:
+                failures.append(f"{path} changed without the found status from a record writer")
+        if status == "D":
+            deleted.append(path)
+
+    repo = _gh("repo", "view", "--json", "defaultBranchRef")
+    if repo.returncode:
+        failures.append(f"gh repo view failed: {_first_line(repo.stderr)}")
+    else:
+        default = json.loads(repo.stdout)["defaultBranchRef"]["name"]
+        for path in deleted:
+            if _is_test_path(path) and _git("cat-file", "-e", f"origin/{default}:{path}").returncode == 0:
+                failures.append(f"deleted base test {path}")
+
+    return Validation(failures=tuple(failures), no_checks=no_checks)
 
 
 def main(argv: list[str]) -> int:
@@ -215,7 +589,21 @@ def main(argv: list[str]) -> int:
     Bad arguments, including `--answer` without `--resume`, print usage and
     return 2.
     """
-    raise NotImplementedError
+    if argv[:1] == ["gate"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--branch")):
+        try:
+            found = gate(argv[1], argv[3] if len(argv) == 4 else None)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
+        if found.stop:
+            print(found.stop)
+            return 1
+        print(f"{found.level} {found.branch}")
+        return 0
+    if argv[:1] == ["run"] and len(argv) >= 4:
+        return _run_command(argv[1:])
+    print(USAGE, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
