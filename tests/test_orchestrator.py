@@ -1,0 +1,1082 @@
+"""Tests for the tdd-ticket orchestrator.
+
+Every test runs against a throwaway world: a bare `origin` repo, a working
+clone that is the current directory, and fake `gh` and `claude` commands first
+on PATH. Both fakes read and log through the JSON file named by FAKE_WORLD.
+
+The fake `gh` answers `issue view`, `pr list --head`, `pr checks`, `pr view`
+and `repo view` with JSON, accepts `pr comment`, `issue comment`, `pr edit`,
+`pr ready` and the like silently, and fails anything else. `pr checks` with no
+checks exits 1 with gh's "no checks reported" message, and exits 1 when any
+check failed.
+
+The fake `claude` takes its station from the first station name its arguments
+and stdin mention, and its model from `--model`. It runs the next scripted
+action for that station, or the station's normal green run: commit, push, end
+with the result block. It answers plain text, or JSON with
+`--output-format json`.
+"""
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "kanban/tdd-ticket"))
+
+import orchestrator as orc  # noqa: E402
+from lib import github  # noqa: E402
+
+N = 7
+BRANCH = "7-add-widgets"
+PR_URL = "https://github.com/o/r/pull/5"
+REPORT = "\n".join([
+    "Branch    7-add-widgets, pushed",
+    "Suite     green, 3 tests",
+    "Title     feat: Add widgets",
+    f"PR        {PR_URL}, marked ready",
+    "Review    current",
+    "Reviewer  none",
+])
+PASS = [{"name": "tests", "state": "SUCCESS", "bucket": "pass"}]
+FAIL = [{"name": "tests", "state": "FAILURE", "bucket": "fail"}]
+
+SPEC_BODY = """## Goal
+
+Widgets exist.
+
+## Spec
+
+### Interface
+
+- A widget
+
+### Behaviour
+
+1. The user adds a widget
+
+## Out of scope
+
+- Gadgets
+
+## Branch
+
+Implement on `<this issue's number>-add-widgets`. Whoever opens the branch prepends the number.
+"""
+
+FAKE_GH = r'''
+import json, os, subprocess, sys
+path = os.environ["FAKE_WORLD"]
+w = json.load(open(path))
+argv = sys.argv[1:]
+with open(w["gh_log"], "a") as log:
+    log.write(json.dumps(argv) + "\n")
+if w.get("gh_fail"):
+    sys.stderr.write("HTTP 401: Bad credentials\n")
+    sys.exit(1)
+
+def out(obj, code=0):
+    print(json.dumps(obj))
+    sys.exit(code)
+
+def flag(name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+def branch_of(target):
+    if target is None:
+        return subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+    for head, prs in w["prs"].items():
+        for pr in prs:
+            if target in (str(pr["number"]), "#" + str(pr["number"]), pr["url"]):
+                return head
+    return target
+
+head2 = argv[:2]
+if head2 == ["issue", "view"]:
+    out(w["issue"])
+if head2 == ["pr", "list"]:
+    out(w["prs"].get(flag("--head"), []))
+if head2 == ["repo", "view"]:
+    out({"defaultBranchRef": {"name": "main"}, "nameWithOwner": "o/r"})
+if head2 in (["pr", "checks"], ["pr", "view"]):
+    target = argv[2] if len(argv) > 2 and not argv[2].startswith("-") else None
+    branch = branch_of(target)
+    subject = subprocess.run(["git", "--git-dir", w["origin"], "log", "-1", "--format=%s", branch],
+                             capture_output=True, text=True).stdout.strip()
+    checks = w["checks"].get(subject, w["checks"]["*"])
+    if head2 == ["pr", "view"]:
+        pr = (w["prs"].get(branch) or [{}])[0]
+        conclusion = {"pass": "SUCCESS", "fail": "FAILURE", "skipping": "SKIPPED"}
+        rollup = [{"name": c["name"], "status": "COMPLETED", "conclusion": conclusion[c["bucket"]]}
+                  for c in checks]
+        out(dict(pr, headRefName=branch, statusCheckRollup=rollup))
+    if not checks:
+        sys.stderr.write("no checks reported on the '%s' branch\n" % branch)
+        sys.exit(1)
+    out(checks, 1 if any(c["bucket"] == "fail" for c in checks) else 0)
+if len(argv) > 1 and argv[0] in ("pr", "issue") and argv[1] in (
+        "comment", "edit", "create", "close", "ready", "reopen"):
+    sys.exit(0)
+sys.stderr.write("fake gh: unsupported %r\n" % argv)
+sys.exit(1)
+'''
+
+FAKE_CLAUDE = r'''
+import json, os, select, subprocess, sys
+path = os.environ["FAKE_WORLD"]
+w = json.load(open(path))
+argv = sys.argv[1:]
+stdin = ""
+if not sys.stdin.isatty() and select.select([sys.stdin], [], [], 0.2)[0]:
+    stdin = sys.stdin.read()
+text = "\n".join(argv) + "\n" + stdin
+names = ["implement-ticket", "refactor-ticket", "unit-test-ticket",
+         "execute-ticket", "review-diff", "pr-ticket"]
+found = {n: text.find(n) for n in names if n in text}
+station = min(found, key=found.get)
+model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+with open(w["claude_log"], "a") as log:
+    log.write(json.dumps({"station": station, "model": model, "argv": argv, "prompt": text}) + "\n")
+
+n = w["issue"]["number"]
+default_commits = {
+    "implement-ticket": [f"feat: #{n} implement green"],
+    "refactor-ticket": [f"refactor: #{n} refactor"],
+    "unit-test-ticket": [f"test: #{n} tidy and fold"],
+    "execute-ticket": [f"test: #{n} red", f"feat: #{n} green"],
+    "review-diff": [],
+    "pr-ticket": [],
+}
+calls = w["calls"].get(station, 0)
+script = w["claude"].get(station, [])
+action = script[calls] if calls < len(script) else {}
+w["calls"][station] = calls + 1
+json.dump(w, open(path, "w"))
+
+def git(*args):
+    subprocess.run(["git", *args], check=True, capture_output=True)
+
+if action.get("branch"):
+    git("checkout", "-q", "-b", action["branch"])
+    git("commit", "-q", "--allow-empty", "-m", f"chore: #{n} start")
+commits = action.get("commits", [{"subject": s} for s in default_commits[station]])
+for i, c in enumerate(commits):
+    files = c.get("files", {f".fake/{station}-{calls}-{i}.txt": c["subject"]})
+    for name, content in files.items():
+        os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
+        open(name, "w").write(content)
+    for name in c.get("delete", []):
+        git("rm", "-q", name)
+    git("add", "-A")
+    git("commit", "-q", "-m", c["subject"])
+if (commits or action.get("branch")) and action.get("push", True):
+    git("push", "-q", "origin", "HEAD")
+
+result = action.get("result", "green")
+as_json = "--output-format" in argv and argv[argv.index("--output-format") + 1] == "json"
+if result == "crash":
+    sys.stderr.write("fake crash\n")
+    sys.exit(1)
+if result == "cap":
+    if as_json:
+        print(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "result": ""}))
+    else:
+        print("Error: Exceeded USD budget")
+    sys.exit(1)
+if result == "none":
+    body = "All done, nothing to report."
+else:
+    block = "\n".join([
+        "Station   " + action.get("station", station),
+        "Result    " + result,
+        "Step      " + action.get("step", "Report"),
+        "Commits   " + (", ".join(c["subject"] for c in commits) or "none"),
+        "Point     " + action.get("point", "none"),
+        "Evidence  " + action.get("evidence", "none"),
+        "Guess     none",
+        "Options   " + action.get("options", "none"),
+    ])
+    report = action.get("report", w["report"] if station == "pr-ticket" and result == "green" else "")
+    body = (report + "\n\n" if report else "") + block
+if as_json:
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": body}))
+else:
+    print(body)
+'''
+
+
+def block(station, result="green", step="Report", point="none", evidence="none", options="none"):
+    return "\n".join([
+        f"Station   {station}",
+        f"Result    {result}",
+        f"Step      {step}",
+        "Commits   none",
+        f"Point     {point}",
+        f"Evidence  {evidence}",
+        "Guess     none",
+        f"Options   {options}",
+    ])
+
+
+class World:
+    """A bare origin, a working clone as the current directory, and the fakes."""
+
+    def __init__(self, test):
+        self.dir = Path(tempfile.mkdtemp())
+        self.origin = self.dir / "origin.git"
+        self.work = self.dir / "work"
+        bin_dir = self.dir / "bin"
+        bin_dir.mkdir()
+        for name, source in (("gh", FAKE_GH), ("claude", FAKE_CLAUDE)):
+            exe = bin_dir / name
+            exe.write_text(f"#!{sys.executable}\n{source}")
+            exe.chmod(0o755)
+        self.file = self.dir / "world.json"
+        self.state = {
+            "issue": {"number": N, "title": "feat: Add widgets", "body": SPEC_BODY, "state": "OPEN",
+                      "labels": [{"name": "ticket:task"}, {"name": "effort:major"}], "comments": []},
+            "prs": {BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL}]},
+            "checks": {"*": PASS},
+            "claude": {},
+            "calls": {},
+            "gh_fail": False,
+            "origin": str(self.origin),
+            "report": REPORT,
+            "gh_log": str(self.dir / "gh.log"),
+            "claude_log": str(self.dir / "claude.log"),
+        }
+        self.save()
+
+        old_cwd, old_env = os.getcwd(), dict(os.environ)
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{old_env['PATH']}"
+        os.environ["FAKE_WORLD"] = str(self.file)
+        for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+            os.environ[key] = "Test"
+        for key in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+            os.environ[key] = "test@example.com"
+
+        def restore():
+            os.chdir(old_cwd)
+            os.environ.clear()
+            os.environ.update(old_env)
+        test.addCleanup(restore)
+
+        self.git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=self.dir)
+        self.git("clone", "-q", str(self.origin), str(self.work), cwd=self.dir)
+        os.chdir(self.work)
+        self.write({
+            "README.md": "widgets\n",
+            "tests/test_existing.py": "def test_x():\n    pass\n",
+            "docs/adr/0001-shape.md": "# ADR-0001: Shape\n",
+            "docs/pcr/0001-style.md": "# PCR-0001: Style\n",
+        })
+        self.commit("chore: seed")
+        self.git("push", "-q", "-u", "origin", "HEAD:main")
+
+    def save(self):
+        self.file.write_text(json.dumps(self.state))
+
+    def set(self, **changes):
+        self.state = json.loads(self.file.read_text())
+        self.state.update(changes)
+        self.save()
+
+    def script(self, station, *actions):
+        self.set(claude=dict(json.loads(self.file.read_text())["claude"], **{station: list(actions)}))
+
+    def label(self, *names):
+        issue = dict(self.state["issue"], labels=[{"name": n} for n in names])
+        self.set(issue=issue)
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.work, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def write(self, files):
+        for name, content in files.items():
+            path = self.work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+
+    def commit(self, subject, files=None, delete=()):
+        self.write(files or {f".seed/{len(self.git('log', '--oneline', '--all').splitlines())}.txt": subject})
+        for name in delete:
+            self.git("rm", "-q", name)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", subject)
+
+    def push(self):
+        self.git("push", "-q", "-u", "origin", "HEAD")
+
+    def branch(self, *subjects, push=True):
+        """Create BRANCH with its start commit plus `subjects`, pushed unless told not to."""
+        self.git("checkout", "-q", "-b", BRANCH)
+        self.git("commit", "-q", "--allow-empty", "-m", f"chore: #{N} start")
+        for subject in subjects:
+            self.commit(subject)
+        if push:
+            self.push()
+
+    def red_branch(self):
+        """A branch the way architect-ticket leaves it: a test file, red, pushed."""
+        self.git("checkout", "-q", "-b", BRANCH)
+        self.git("commit", "-q", "--allow-empty", "-m", f"chore: #{N} start")
+        self.commit(f"feat: #{N} architect red", {"tests/test_widgets.py": "def test_a():\n    pass\n"})
+        self.push()
+
+    def head(self):
+        self.git("fetch", "-q", "origin")
+        return self.git("rev-parse", f"origin/{BRANCH}")
+
+    def claude_calls(self):
+        path = Path(self.state["claude_log"])
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def gh_calls(self):
+        path = Path(self.state["gh_log"])
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def stations(self):
+        return [(c["station"], c["model"]) for c in self.claude_calls()]
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+
+    def test_passes_a_labelled_spec_ticket_with_no_branch(self):
+        """A labelled Spec ticket with no branch passes with its level and its Branch-section branch."""
+        self.assertEqual(orc.gate("7"), orc.Gate(issue=N, level="major", branch=BRANCH, stop=None))
+
+    def test_reads_the_level_from_the_effort_label(self):
+        """The level comes from the effort label, not a fixed route."""
+        self.w.label("ticket:task", "effort:minor")
+        self.assertEqual(orc.gate("7").level, "minor")
+
+    def test_accepts_a_hash_reference(self):
+        """`#7` resolves to issue 7."""
+        self.assertEqual(orc.gate("#7").issue, N)
+
+    def test_accepts_an_issue_url(self):
+        """An issue URL resolves to its number."""
+        self.assertEqual(orc.gate("https://github.com/o/r/issues/7").issue, N)
+
+    def test_raises_on_a_malformed_reference(self):
+        """A reference in none of the three forms raises ValueError."""
+        with self.assertRaises(ValueError):
+            orc.gate("widgets")
+
+    def test_uses_the_branch_the_user_named(self):
+        """A named branch replaces the one in the ticket."""
+        self.assertEqual(orc.gate("7", branch="7-other-name").branch, "7-other-name")
+
+    def test_derives_the_branch_from_the_title_without_a_branch_section(self):
+        """With no Branch section, the slug comes from the title."""
+        body = SPEC_BODY.split("## Branch")[0]
+        self.w.set(issue=dict(self.w.state["issue"], body=body, title="feat: Add blue widgets"))
+        self.assertEqual(orc.gate("7").branch, "7-add-blue-widgets")
+
+    def test_stops_a_trivial_ticket(self):
+        """A trivial ticket stops with the supervised-session line."""
+        self.w.label("ticket:task", "effort:trivial")
+        self.assertEqual(orc.gate("7").stop,
+                         "This ticket is labelled trivial because no test covers it. Run a supervised session instead.")
+
+    def test_stops_an_unlabelled_ticket(self):
+        """A ticket with no effort label stops with the label line."""
+        self.w.label("ticket:task")
+        self.assertEqual(orc.gate("7").stop,
+                         "#7 has no effort label. Label it per ticket-shapes.md and start again.")
+
+    def test_stops_a_question_ticket(self):
+        """A ticket with a Question and no Spec stops."""
+        self.w.set(issue=dict(self.w.state["issue"], body="## Question\n\nShould widgets exist?\n"))
+        self.assertEqual(orc.gate("7").stop, "#7 is a question ticket. Nothing to implement.")
+
+    def test_stops_when_the_ticket_pr_merged(self):
+        """A branch whose ticket PR merged stops."""
+        self.w.set(prs={BRANCH: [{"number": 3, "state": "MERGED", "url": "https://github.com/o/r/pull/3"}]})
+        self.assertEqual(orc.gate("7").stop,
+                         "The PR for 7-add-widgets merged as #3. More work needs a new ticket and branch.")
+
+    def test_stops_a_branch_with_an_earlier_run(self):
+        """A branch with commits after its start commit stops, naming the last leg."""
+        self.w.branch(f"feat: #{N} architect red", f"feat: #{N} implement green")
+        self.assertEqual(orc.gate("7").stop,
+                         "#7's branch already reached green, by `implement-ticket`. "
+                         "tdd-ticket doesn't resume an interrupted run.")
+
+    def test_names_an_unknown_leg(self):
+        """A newest commit with unknown leg words names an unknown leg."""
+        self.w.branch("wip widgets")
+        self.assertEqual(orc.gate("7").stop,
+                         "#7's branch already reached an unknown leg. tdd-ticket doesn't resume an interrupted run.")
+
+    def test_passes_a_branch_with_only_its_start_commit(self):
+        """A branch holding only its start commit passes."""
+        self.w.branch()
+        self.assertIsNone(orc.gate("7").stop)
+
+    def test_stops_when_gh_fails(self):
+        """A failed gh call stops with a line naming gh and its stderr."""
+        self.w.set(gh_fail=True)
+        self.assertIn("gh", orc.gate("7").stop)
+
+    def test_gh_failure_stop_carries_stderr(self):
+        """The stop line carries gh's stderr."""
+        self.w.set(gh_fail=True)
+        self.assertIn("HTTP 401: Bad credentials", orc.gate("7").stop)
+
+    def test_runs_no_model(self):
+        """The gate never starts a claude session."""
+        orc.gate("7")
+        self.assertEqual(self.w.claude_calls(), [])
+
+    def test_changes_nothing_on_github(self):
+        """The gate makes no write call to GitHub."""
+        orc.gate("7")
+        writes = [c for c in self.w.gh_calls() if c[:2] != ["issue", "view"] and c[1:2] not in (["list"], ["view"])]
+        self.assertEqual(writes, [])
+
+
+class RunRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+
+    def test_major_runs_its_stations_in_order_on_their_models(self):
+        """Major runs implement, refactor, unit-test and pr-ticket, each on its own model."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertEqual(self.w.stations(), [
+            ("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
+            ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")])
+
+    def test_medium_runs_the_same_route_as_major(self):
+        """Medium runs the same stations as major."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "medium")
+        self.assertEqual([s for s, _ in self.w.stations()],
+                         ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"])
+
+    def test_minor_passes_when_execute_opens_the_branch(self):
+        """A minor ticket with no branch yet passes when execute-ticket opens it."""
+        self.w.script("execute-ticket", {"branch": BRANCH})
+        outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual((outcome.status, self.w.stations()), ("done", [
+            ("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")]))
+
+    def test_minor_stops_when_gh_fails_before_the_branch_exists(self):
+        """A failed `gh repo view` before a minor branch exists ends as stop and starts no station."""
+        with mock.patch.object(github, "default_branch", side_effect=RuntimeError("gh repo view failed: auth")):
+            outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual((outcome.status, outcome.point, self.w.claude_calls()),
+                         ("stop", "gh repo view failed: auth", []))
+
+    def test_minor_runs_execute_then_review_then_pr(self):
+        """Minor runs execute-ticket, review-diff and pr-ticket, each on its own model."""
+        self.w.branch()
+        orc.run(N, BRANCH, "minor")
+        self.assertEqual(self.w.stations(), [
+            ("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")])
+
+    def test_ends_done_with_the_pr_url(self):
+        """A run where every station passes ends done with the ticket PR's URL."""
+        self.w.red_branch()
+        outcome = orc.run(N, BRANCH, "major")
+        self.assertEqual((outcome.status, outcome.pr_url), ("done", PR_URL))
+
+    def test_done_carries_pr_tickets_report_verbatim(self):
+        """A done run carries pr-ticket's closing lines word for word."""
+        self.w.red_branch()
+        self.assertEqual(orc.run(N, BRANCH, "major").report, REPORT)
+
+    def test_every_station_runs_orchestrated(self):
+        """Every station's session gets the line `Option: orchestrated`."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all("Option: orchestrated" in c["prompt"] for c in self.w.claude_calls()))
+
+    def test_every_station_runs_with_a_spending_cap(self):
+        """Every station's session runs with a spending cap."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all("--max-budget-usd" in c["argv"] for c in self.w.claude_calls()))
+
+    def test_every_station_runs_with_a_fixed_allowlist(self):
+        """Every station's session gets an explicit allow list and deny list."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all({"--allowedTools", "--disallowedTools", "Bash(git push --force:*)"}
+                            <= set(c["argv"]) for c in self.w.claude_calls()))
+
+    def test_every_station_is_told_a_denied_tool_is_a_halt(self):
+        """Every station's prompt says a denied tool call ends in a halt."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all("tool denied" in c["prompt"] for c in self.w.claude_calls()))
+
+    def test_every_station_runs_headless(self):
+        """Every station runs as a print-mode session."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all({"-p", "--print"} & set(c["argv"]) for c in self.w.claude_calls()))
+
+    def test_every_station_is_told_its_result_block(self):
+        """Every station's prompt spells out the result block it must end with."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all("Result    green | halt" in c["prompt"] for c in self.w.claude_calls()))
+
+    def test_every_station_is_told_never_to_wait(self):
+        """Every station's prompt tells it to halt instead of asking."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all("Never ask and never wait" in c["prompt"] for c in self.w.claude_calls()))
+
+    def test_posts_nothing_on_github(self):
+        """The run itself makes no comment, edit or state change on GitHub."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        writes = [c for c in self.w.gh_calls()
+                  if len(c) > 1 and c[1] in ("comment", "edit", "create", "close", "ready", "reopen")]
+        self.assertEqual(writes, [])
+
+
+class ArchitectCommitTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+
+    def test_stops_when_the_branch_has_no_architect_commit(self):
+        """A major branch without its architect red commit ends as stop."""
+        self.w.branch()
+        self.assertEqual(orc.run(N, BRANCH, "major").status, "stop")
+
+    def test_starts_no_station_without_an_architect_commit(self):
+        """A missing architect commit stops the run before any station starts."""
+        self.w.branch()
+        orc.run(N, BRANCH, "major")
+        self.assertEqual(self.w.claude_calls(), [])
+
+    def test_stops_when_the_architect_commit_is_not_pushed(self):
+        """An architect commit only on the local branch ends as stop."""
+        self.w.branch()
+        self.w.commit(f"feat: #{N} architect red")
+        self.assertEqual(orc.run(N, BRANCH, "major").status, "stop")
+
+    def test_stop_gives_a_line_to_print(self):
+        """The stop carries a one-line point."""
+        self.w.branch()
+        point = orc.run(N, BRANCH, "major").point
+        self.assertTrue(point and "\n" not in point)
+
+    def test_minor_needs_no_architect_commit(self):
+        """Minor starts with only the start commit."""
+        self.w.branch()
+        self.assertEqual(orc.run(N, BRANCH, "minor").status, "done")
+
+
+class HardStopTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        self.w.script("refactor-ticket", {"result": "halt", "commits": [], "step": "5. Records",
+                                          "point": "Amend ADR-0001?", "evidence": "the helper crosses it",
+                                          "options": "amend, keep"})
+        self.outcome = orc.run(N, BRANCH, "major")
+
+    def test_ends_as_halt(self):
+        """A station's halt ends the run as halt."""
+        self.assertEqual(self.outcome.status, "halt")
+
+    def test_carries_the_station_and_step(self):
+        """The halt names the station and the step it stopped at."""
+        self.assertEqual((self.outcome.station, self.outcome.step), ("refactor-ticket", "5. Records"))
+
+    def test_carries_point_evidence_and_options(self):
+        """The halt carries the station's point, evidence and options."""
+        self.assertEqual((self.outcome.point, self.outcome.evidence, self.outcome.options),
+                         ("Amend ADR-0001?", "the helper crosses it", "amend, keep"))
+
+    def test_restarts_on_the_stations_own_model(self):
+        """A hard stop restarts on the station's own model."""
+        self.assertEqual(self.outcome.model, "opus")
+
+    def test_starts_no_later_station(self):
+        """No station after the halted one starts."""
+        self.assertEqual([s for s, _ in self.w.stations()], ["implement-ticket", "refactor-ticket"])
+
+    def test_does_not_retry_the_station(self):
+        """A hard stop is never retried."""
+        self.assertEqual([s for s, _ in self.w.stations()].count("refactor-ticket"), 1)
+
+
+class ResumeTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+
+    def resume(self, model="opus"):
+        return orc.run(N, BRANCH, "major", orc.Resume(
+            station="refactor-ticket", step="5. Records", answers=("keep the helper", "drop the cache"),
+            model=model))
+
+    def test_skips_the_stations_before_the_resumed_one(self):
+        """A resumed run starts at the resumed station."""
+        self.resume()
+        self.assertEqual([s for s, _ in self.w.stations()],
+                         ["refactor-ticket", "unit-test-ticket", "pr-ticket"])
+
+    def test_tells_the_station_its_step(self):
+        """The resumed station's prompt names the step to continue from."""
+        self.resume()
+        self.assertIn("5. Records", self.w.claude_calls()[0]["prompt"])
+
+    def test_passes_every_answer_oldest_first(self):
+        """The resumed station's prompt carries every answer, oldest first."""
+        self.resume()
+        prompt = self.w.claude_calls()[0]["prompt"]
+        self.assertLess(prompt.index("keep the helper"), prompt.index("drop the cache"))
+
+    def test_runs_on_the_resume_model(self):
+        """The resumed station runs on the model the resume names."""
+        self.resume(model="sonnet")
+        self.assertEqual(self.w.stations()[0], ("refactor-ticket", "sonnet"))
+
+    def test_later_stations_keep_their_own_models(self):
+        """Stations after the resumed one run on their own models."""
+        self.resume(model="sonnet")
+        self.assertEqual(self.w.stations()[1:], [("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")])
+
+    def test_later_stations_get_no_answers(self):
+        """The answers go only to the resumed station."""
+        self.resume()
+        self.assertNotIn("keep the helper", self.w.claude_calls()[1]["prompt"])
+
+    def test_ends_done_when_the_rest_passes(self):
+        """A resumed run that passes the rest of the route ends done."""
+        self.assertEqual(self.resume().status, "done")
+
+    def test_needs_no_architect_commit_on_top(self):
+        """A resumed run starts on a branch past its architect commit."""
+        self.assertNotEqual(self.resume().status, "stop")
+
+
+class RetryTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+
+    def test_retries_a_sonnet_station_on_opus(self):
+        """A sonnet station that fails validation reruns once on opus."""
+        self.w.script("implement-ticket", {"result": "none"})
+        orc.run(N, BRANCH, "major")
+        self.assertEqual(self.w.stations()[:2], [("implement-ticket", "sonnet"), ("implement-ticket", "opus")])
+
+    def test_retries_an_opus_station_on_opus(self):
+        """An opus station that fails validation reruns once on opus."""
+        self.w.script("refactor-ticket", {"result": "none"})
+        orc.run(N, BRANCH, "major")
+        self.assertEqual(self.w.stations()[1:3], [("refactor-ticket", "opus"), ("refactor-ticket", "opus")])
+
+    def test_retry_starts_at_the_step_the_block_named(self):
+        """The retry's prompt names the step the failed run's block named."""
+        self.w.script("implement-ticket", {"step": "4. Green loop", "commits": [{"subject": "wip"}]})
+        orc.run(N, BRANCH, "major")
+        self.assertIn("4. Green loop", self.w.claude_calls()[1]["prompt"])
+
+    def test_carries_on_when_the_retry_passes(self):
+        """A retry that passes lets the route carry on to done."""
+        self.w.script("implement-ticket", {"result": "none"})
+        self.assertEqual(orc.run(N, BRANCH, "major").status, "done")
+
+    def test_second_failure_ends_as_halt(self):
+        """A station that fails validation twice ends the run as halt."""
+        self.w.script("implement-ticket", {"result": "none"}, {"result": "none"})
+        self.assertEqual(orc.run(N, BRANCH, "major").status, "halt")
+
+    def test_second_failure_restarts_on_opus(self):
+        """After two failed validations, the restart model is opus."""
+        self.w.script("implement-ticket", {"result": "none"}, {"result": "none"})
+        self.assertEqual(orc.run(N, BRANCH, "major").model, "opus")
+
+    def test_second_failure_names_the_station(self):
+        """The halt after two failures names the failing station."""
+        self.w.script("implement-ticket", {"result": "none"}, {"result": "none"})
+        self.assertEqual(orc.run(N, BRANCH, "major").station, "implement-ticket")
+
+    def test_second_failure_runs_no_third_time(self):
+        """A station runs at most twice for failed validations."""
+        self.w.script("implement-ticket", {"result": "none"}, {"result": "none"})
+        orc.run(N, BRANCH, "major")
+        self.assertEqual(len(self.w.claude_calls()), 2)
+
+    def test_missing_result_block_fails_validation(self):
+        """A session with no result block counts as a failed validation."""
+        self.w.script("implement-ticket", {"result": "none"})
+        orc.run(N, BRANCH, "major")
+        self.assertEqual([s for s, _ in self.w.stations()].count("implement-ticket"), 2)
+
+    def test_crash_fails_validation(self):
+        """A session that crashes counts as a failed validation."""
+        self.w.script("implement-ticket", {"result": "crash", "commits": []})
+        orc.run(N, BRANCH, "major")
+        self.assertEqual([s for s, _ in self.w.stations()].count("implement-ticket"), 2)
+
+    def test_spent_cap_fails_validation(self):
+        """A session that spends its cap counts as a failed validation."""
+        self.w.script("implement-ticket", {"result": "cap", "commits": []})
+        orc.run(N, BRANCH, "major")
+        self.assertEqual([s for s, _ in self.w.stations()].count("implement-ticket"), 2)
+
+    def test_failing_ci_fails_validation(self):
+        """A failing CI check after a station counts as a failed validation."""
+        self.w.set(checks={"*": PASS, f"feat: #{N} implement green": FAIL})
+        self.w.script("implement-ticket", {}, {"commits": [{"subject": f"fix: #{N} implement green"}]})
+        orc.run(N, BRANCH, "major")
+        self.assertEqual([s for s, _ in self.w.stations()].count("implement-ticket"), 2)
+
+
+class NoChecksTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        self.w.set(checks={"*": PASS, f"feat: #{N} implement green": []})
+        self.outcome = orc.run(N, BRANCH, "major")
+
+    def test_ends_as_halt(self):
+        """A head commit with no CI checks ends the run as halt."""
+        self.assertEqual((self.outcome.status, self.outcome.station), ("halt", "implement-ticket"))
+
+    def test_never_retries(self):
+        """A head commit with no CI checks is never retried."""
+        self.assertEqual(len(self.w.claude_calls()), 1)
+
+
+class MinorHaltTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.branch()
+
+    def test_execute_halt_ends_not_minor(self):
+        """Any execute-ticket halt ends the run as not minor."""
+        self.w.script("execute-ticket", {"result": "halt", "commits": [], "step": "The qualifying check",
+                                         "point": "a Behaviour line no test reaches",
+                                         "evidence": "Behaviour 3"})
+        self.assertEqual(orc.run(N, BRANCH, "minor").status, "not minor")
+
+    def test_not_minor_carries_point_and_evidence(self):
+        """Not minor carries the halt's point and evidence."""
+        self.w.script("execute-ticket", {"result": "halt", "commits": [], "point": "needs an ADR",
+                                         "evidence": "a new module"})
+        outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual((outcome.point, outcome.evidence), ("needs an ADR", "a new module"))
+
+    def test_not_minor_starts_no_later_station(self):
+        """Not minor runs nothing after execute-ticket."""
+        self.w.script("execute-ticket", {"result": "halt", "commits": [], "point": "needs an ADR"})
+        orc.run(N, BRANCH, "minor")
+        self.assertEqual([s for s, _ in self.w.stations()], ["execute-ticket"])
+
+    def test_execute_failing_validation_twice_is_a_halt(self):
+        """Two failed validations on execute-ticket end as halt, not as not minor."""
+        self.w.script("execute-ticket", {"result": "none"}, {"result": "none"})
+        self.assertEqual(orc.run(N, BRANCH, "minor").status, "halt")
+
+    def test_review_diff_halt_is_a_halt(self):
+        """A review-diff halt ends as halt, not as not minor."""
+        self.w.script("review-diff", {"result": "halt", "commits": [], "point": "amend ADR-0001?"})
+        self.assertEqual(orc.run(N, BRANCH, "minor").status, "halt")
+
+
+class PrTicketTests(unittest.TestCase):
+    def test_pr_ticket_halt_is_a_halt(self):
+        """A pr-ticket halt ends the run as halt naming pr-ticket."""
+        w = World(self)
+        w.red_branch()
+        w.script("pr-ticket", {"result": "halt", "commits": [], "step": "1. Pin the work",
+                               "point": "the suite is red"})
+        outcome = orc.run(N, BRANCH, "major")
+        self.assertEqual((outcome.status, outcome.station), ("halt", "pr-ticket"))
+
+
+class ValidateTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        self.before = self.w.head()
+
+    def check(self, station, *subjects, files=None, delete=(), push=True, result=None):
+        for subject in subjects:
+            self.w.commit(subject, files, delete)
+        if push:
+            self.w.push()
+        return orc.validate(station, N, BRANCH, self.before, block(station) if result is None else result)
+
+    def test_passes_a_clean_station(self):
+        """A station with its block, commits, green CI and no record change passes."""
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green"),
+                         orc.Validation(failures=(), no_checks=False))
+
+    def test_passes_a_fenced_block(self):
+        """A result block inside a code fence still counts."""
+        fenced = "Done.\n\n```\n" + block("implement-ticket") + "\n```"
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green", result=fenced).failures, ())
+
+    def test_fails_without_a_result_block(self):
+        """A result with no block fails."""
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green", result="Done.").failures)
+
+    def test_fails_on_an_empty_result(self):
+        """An empty result, from a crash or a spent cap, fails."""
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green", result="").failures)
+
+    def test_fails_a_block_for_another_station(self):
+        """A block naming a different station fails."""
+        result = block("refactor-ticket")
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green", result=result).failures)
+
+    def test_fails_a_block_with_another_result(self):
+        """A block whose Result is neither green nor halt fails."""
+        result = block("implement-ticket", result="maybe")
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green", result=result).failures)
+
+    def test_halt_block_skips_the_later_checks(self):
+        """A well-formed halt block passes even with no commit and red CI."""
+        self.w.set(checks={"*": FAIL})
+        self.assertEqual(self.check("implement-ticket", result=block("implement-ticket", result="halt")),
+                         orc.Validation(failures=(), no_checks=False))
+
+    def test_fails_without_the_required_commit(self):
+        """A station missing its required commit fails."""
+        self.assertTrue(self.check("implement-ticket").failures)
+
+    def test_fails_a_commit_with_a_foreign_subject(self):
+        """A commit outside the station's leg words fails."""
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green", "wip").failures)
+
+    def test_fails_another_stations_leg_words(self):
+        """A commit with another station's leg words fails."""
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green",
+                                   f"refactor: #{N} refactor").failures)
+
+    def test_fails_a_commit_for_another_issue(self):
+        """A commit naming another issue fails."""
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green",
+                                   "feat: #8 implement green").failures)
+
+    def test_passes_refactor_with_its_optional_commits(self):
+        """refactor-ticket may add a regression commit beside its refactor commit."""
+        self.assertEqual(self.check("refactor-ticket", f"fix: #{N} regression",
+                                    f"refactor: #{N} refactor").failures, ())
+
+    def test_passes_execute_with_red_and_green(self):
+        """execute-ticket passes with its red and green commits."""
+        self.assertEqual(self.check("execute-ticket", f"test: #{N} red", f"feat: #{N} green").failures, ())
+
+    def test_fails_execute_without_green(self):
+        """execute-ticket fails without its green commit."""
+        self.assertTrue(self.check("execute-ticket", f"test: #{N} red").failures)
+
+    def test_passes_review_diff_with_no_commit(self):
+        """review-diff with nothing to fix passes with no commit."""
+        self.assertEqual(self.check("review-diff").failures, ())
+
+    def test_fails_an_unpushed_commit(self):
+        """A required commit only on the local branch fails."""
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green", push=False).failures)
+
+    def test_fails_a_failing_check(self):
+        """A failing CI check fails."""
+        self.w.set(checks={"*": FAIL})
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green").failures)
+
+    def test_fails_a_check_pending_past_the_timeout(self):
+        """A CI check still pending after the timeout fails."""
+        self.w.set(checks={"*": [{"name": "tests", "state": "PENDING", "bucket": "pending"}]})
+        with mock.patch.object(github, "CI_TIMEOUT_SECONDS", 0), mock.patch.object(github, "CI_POLL_SECONDS", 0):
+            failures = self.check("implement-ticket", f"feat: #{N} implement green").failures
+        self.assertIn("CI still pending after 0 minutes", failures)
+
+    def test_passes_a_skipped_check(self):
+        """A skipped CI check doesn't fail."""
+        self.w.set(checks={"*": PASS + [{"name": "deploy", "state": "SKIPPED", "bucket": "skipping"}]})
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green").failures, ())
+
+    def test_flags_no_checks(self):
+        """A head commit with no checks sets no_checks."""
+        self.w.set(checks={"*": []})
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green").no_checks)
+
+    def test_no_checks_adds_no_failure(self):
+        """A head commit with no checks adds no failure line."""
+        self.w.set(checks={"*": []})
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green").failures, ())
+
+    def test_fails_a_changed_adr(self):
+        """A station that edits an ADR fails."""
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green",
+                                   files={"docs/adr/0001-shape.md": "# ADR-0001: Other\n"}).failures)
+
+    def test_fails_a_new_pcr(self):
+        """A station that adds a PCR fails."""
+        self.assertTrue(self.check("refactor-ticket", f"refactor: #{N} refactor",
+                                   files={"docs/pcr/0002-new.md": "# PCR-0002: New\n"}).failures)
+
+    def test_passes_a_found_adr_from_refactor(self):
+        """refactor-ticket may add a found ADR."""
+        found = {"docs/adr/0002-found.md": "# ADR-0002: Found\n\n**Status:** found\n"}
+        self.assertEqual(self.check("refactor-ticket", f"refactor: #{N} refactor", files=found).failures, ())
+
+    def test_fails_a_found_adr_from_implement(self):
+        """implement-ticket may not add even a found ADR."""
+        found = {"docs/adr/0002-found.md": "# ADR-0002: Found\n\n**Status:** found\n"}
+        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green", files=found).failures)
+
+    def test_fails_a_new_adr_that_is_not_found(self):
+        """A new ADR without the found status fails, even from refactor-ticket."""
+        adr = {"docs/adr/0002-new.md": "# ADR-0002: New\n"}
+        self.assertTrue(self.check("refactor-ticket", f"refactor: #{N} refactor", files=adr).failures)
+
+    def test_fails_a_deleted_base_test_file(self):
+        """Deleting a test file that exists on the default branch fails."""
+        self.assertTrue(self.check("unit-test-ticket", f"test: #{N} tidy and fold",
+                                   delete=("tests/test_existing.py",)).failures)
+
+    def test_passes_deleting_a_branch_added_test_file(self):
+        """Deleting a test file the branch added passes."""
+        self.assertEqual(self.check("unit-test-ticket", f"test: #{N} tidy and fold",
+                                    delete=("tests/test_widgets.py",)).failures, ())
+
+    def test_raises_for_an_unknown_station(self):
+        """An unlisted station raises ValueError."""
+        with self.assertRaises(ValueError):
+            orc.validate("architect-ticket", N, BRANCH, self.before, block("architect-ticket"))
+
+
+class CommandLineTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+
+    def main(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = orc.main(list(argv))
+        return code, out.getvalue()
+
+    def line(self, output, name):
+        return next((l.split(None, 1)[1] for l in output.splitlines() if l.split(None, 1)[:1] == [name]), None)
+
+    def test_gate_pass_prints_level_and_branch(self):
+        """A passing gate prints the level and branch."""
+        self.assertEqual(self.main("gate", "7"), (0, f"major {BRANCH}\n"))
+
+    def test_gate_takes_a_named_branch(self):
+        """`--branch` names the branch."""
+        self.assertEqual(self.main("gate", "7", "--branch", "7-other"), (0, "major 7-other\n"))
+
+    def test_gate_stop_prints_the_line_and_returns_1(self):
+        """A stopping gate prints its line and returns 1."""
+        self.w.label("ticket:task")
+        self.assertEqual(self.main("gate", "7"),
+                         (1, "#7 has no effort label. Label it per ticket-shapes.md and start again.\n"))
+
+    def test_run_done_returns_0(self):
+        """A done run returns 0."""
+        self.w.red_branch()
+        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 0)
+
+    def test_run_done_prints_status_and_pr(self):
+        """A done run prints its status and PR URL."""
+        self.w.red_branch()
+        _, out = self.main("run", "7", BRANCH, "major")
+        self.assertEqual((self.line(out, "Status"), self.line(out, "PR")), ("done", PR_URL))
+
+    def test_run_done_prints_the_report(self):
+        """A done run prints pr-ticket's report verbatim."""
+        self.w.red_branch()
+        self.assertIn(REPORT, self.main("run", "7", BRANCH, "major")[1])
+
+    def test_run_halt_returns_3(self):
+        """A halted run returns 3."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "halt", "commits": [], "step": "4. Green loop",
+                                           "point": "the stub can't express it"})
+        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 3)
+
+    def test_run_halt_prints_what_a_restart_needs(self):
+        """A halted run prints the station, step and model a restart needs."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "halt", "commits": [], "step": "4. Green loop",
+                                           "point": "the stub can't express it"})
+        _, out = self.main("run", "7", BRANCH, "major")
+        self.assertEqual([self.line(out, k) for k in ("Status", "Station", "Step", "Point", "Model")],
+                         ["halt", "implement-ticket", "4. Green loop", "the stub can't express it", "sonnet"])
+
+    def test_run_not_minor_returns_4(self):
+        """A not-minor run returns 4."""
+        self.w.branch()
+        self.w.script("execute-ticket", {"result": "halt", "commits": [], "point": "needs an ADR"})
+        self.assertEqual(self.main("run", "7", BRANCH, "minor")[0], 4)
+
+    def test_run_stop_returns_1(self):
+        """A run that can't start returns 1."""
+        self.w.branch()
+        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 1)
+
+    def test_answer_without_resume_returns_2(self):
+        """`--answer` without `--resume` returns 2."""
+        self.w.red_branch()
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--answer", "yes")[0], 2)
+
+    def test_answer_without_resume_starts_nothing(self):
+        """`--answer` without `--resume` starts no station."""
+        self.w.red_branch()
+        self.main("run", "7", BRANCH, "major", "--answer", "yes")
+        self.assertEqual(self.w.claude_calls(), [])
+
+    def test_resume_with_a_station_off_the_route_returns_2(self):
+        """`--resume` naming a station the level doesn't run returns 2 and starts nothing."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "execute-ticket", "1. Red", "sonnet")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
+    def test_resume_with_an_unknown_model_returns_2(self):
+        """`--resume` with a model other than sonnet or opus returns 2 and starts nothing."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "haiku")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
+    def test_resume_starts_the_named_station_on_its_model(self):
+        """`--resume` with repeated `--answer` restarts the named station on the named model."""
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+                  "--answer", "keep the helper", "--answer", "drop the cache")
+        first = self.w.claude_calls()[0]
+        self.assertEqual((first["station"], first["model"]), ("refactor-ticket", "opus"))
+
+    def test_resume_orders_the_answers_oldest_first(self):
+        """The answers reach the prompt in the order given."""
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+                  "--answer", "keep the helper", "--answer", "drop the cache")
+        prompt = self.w.claude_calls()[0]["prompt"]
+        self.assertLess(prompt.index("keep the helper"), prompt.index("drop the cache"))
+
+
+if __name__ == "__main__":
+    unittest.main()

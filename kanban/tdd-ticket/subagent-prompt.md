@@ -1,6 +1,6 @@
-# Subagent prompt
+# Station prompt
 
-The prompt `tdd-ticket` sends to a station's subagent. Fill the placeholders, then send everything between the lines. Never append the station's `SKILL.md`.
+The prompt the orchestrator, `orchestrator.py`, sends to each station's headless session: everything between the lines with its placeholders filled, then the line `Option: orchestrated`, then the resume block below when it restarts or retries a station. Never append the station's `SKILL.md`.
 
 ---
 
@@ -12,6 +12,8 @@ A user started an orchestrator session, and you report to it. The user is not re
 
 - **Never ask and never wait.** Wherever the skill asks the user something, waits for an answer or approval, or offers the user options, stop there and return a halt block instead. Do what the skill says about posting the halt on the ticket PR first.
 - **Never load `amend-pcr`, and never amend an ADR or PCR.** When the skill would, halt instead.
+- **A denied tool call is a halt.** The session runs with a fixed allowlist. When a command you need is denied, don't work around it with another command. Halt with Point `tool denied` and the exact command in Evidence.
+- **Write temporary files under `/tmp`**, such as comment bodies for `--body-file`.
 - **Skip the skill's closing line that names the next skill**, such as `Next, run /pr-ticket`.
 
 End your final message with exactly this block, and nothing after it:
@@ -33,15 +35,13 @@ Options   <the options the skill names for this stop, or none>
 
 ## Resume block
 
-On a restart, append this to the subagent prompt. Apply it when invoking the skill:
+On a restart after a halt, or a retry after a failed validation, the orchestrator appends this:
 
 ```
 ## Resume
 
-A previous run of this skill halted. Continue from step <Step>. Don't redo the steps before it.
-Commits it already made: <Commits from the halt block>
-The halt: <Point>
-The answer: <the orchestrator's or the user's answer>
+A previous run of this skill stopped at step <Step>. Continue from that step. Don't redo the steps before it.
+The answer: <answer>
 ```
 
-Carry every earlier answer for this station too, one `The answer:` line per halt, oldest first.
+It repeats the `The answer:` line once per answer the user gave this station, oldest first. A retry carries none.
