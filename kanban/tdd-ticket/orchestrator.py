@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
+import signal
+import subprocess
 import sys
 from dataclasses import dataclass
 
@@ -39,6 +42,7 @@ _STATION_LEGS = {
     "review-diff": (set(), {"work before review", "smells and records", "spec drift"}),
 }
 _RECORD_WRITERS = {"refactor-ticket", "review-diff", "execute-ticket"}
+_ACCEPTANCE_STATIONS = {"implement-ticket", "refactor-ticket"}
 # Leg words on a branch's newest commit, to the phrase and station `gate` reports.
 _LEG_LABELS = {
     "architect red": ("red", "architect-ticket"),
@@ -90,6 +94,40 @@ def _block_halt(station, model, block):
     return _halt(station, model, block["Point"], block["Step"], block["Evidence"], block["Options"])
 
 
+def _acceptance_failures(branch, command):
+    failures = []
+    if github.git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        failures.append("uncommitted changes in the project root")
+    head = github.git("rev-parse", "HEAD").stdout.strip()
+    if head != github.git("rev-parse", f"origin/{branch}").stdout.strip():
+        failures.append(f"HEAD is not origin/{branch}")
+    if failures:
+        return failures
+    # Its own process group, so a timeout kills the test runner along with the shell.
+    proc = subprocess.Popen(command, shell=True, start_new_session=True,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        code = proc.wait(timeout=ACCEPTANCE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        return [f"acceptance command still running after {ACCEPTANCE_TIMEOUT_SECONDS // 60} minutes"]
+    return [f"acceptance command exited {code}"] if code else []
+
+
+def _ci_check(branch):
+    """The CI check's (failure lines, whether the head commit has no checks)."""
+    pr = github.open_pr(branch)
+    if pr is None:
+        return [f"no open ticket PR for {branch}"], False
+    try:
+        checks = github.finished_checks(pr["number"])
+    except RuntimeError as error:
+        return [str(error)], False
+    return [f"CI check {check['name']} ended {check['state'].lower()}"
+            for check in checks if check["bucket"] not in ("pass", "skipping")], not checks
+
+
 def _run_command(args):
     try:
         issue = int(args[0])
@@ -97,7 +135,7 @@ def _run_command(args):
         print(_USAGE, file=sys.stderr)
         return 2
     branch, level = args[1], args[2]
-    resume_args, answers = None, []
+    resume_args, answers, acceptance = None, [], None
     i = 3
     while i < len(args):
         if args[i] == "--resume" and resume_args is None and i + 3 < len(args):
@@ -106,9 +144,15 @@ def _run_command(args):
         elif args[i] == "--answer" and i + 1 < len(args):
             answers.append(args[i + 1])
             i += 2
+        elif args[i] == "--acceptance" and acceptance is None and i + 1 < len(args):
+            acceptance = args[i + 1]
+            i += 2
         else:
             print(_USAGE, file=sys.stderr)
             return 2
+    if (level == "minor" and acceptance is not None) or (level in ("medium", "major") and not acceptance):
+        print(_USAGE, file=sys.stderr)
+        return 2
     if answers and resume_args is None:
         print(_USAGE, file=sys.stderr)
         return 2
@@ -120,7 +164,7 @@ def _run_command(args):
     if resume_args:
         resume = Resume(station=resume_args[0], step=resume_args[1], answers=tuple(answers),
                         model=resume_args[2])
-    outcome = run(issue, branch, level, resume)
+    outcome = run(issue, branch, level, resume, acceptance)
     rows = [("PR", outcome.pr_url), ("Station", outcome.station), ("Step", outcome.step),
             ("Point", outcome.point), ("Evidence", outcome.evidence),
             ("Options", outcome.options), ("Model", outcome.model)]
@@ -361,7 +405,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                 return Outcome(status="done", pr_url=pr["url"] if pr else "",
                                report=session.report_before_block(result))
 
-            verdict = validate(station, issue, branch, before, result)
+            verdict = validate(station, issue, branch, before, result, acceptance)
             if block and block["Result"] == "halt" and not verdict.failures:
                 if level == "minor" and station == "execute-ticket":
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
@@ -478,18 +522,11 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
     failures.extend(f"no commit for {leg!r}" for leg in sorted(required - legs))
 
     no_checks = False
-    pr = github.open_pr(branch)
-    if pr is None:
-        failures.append(f"no open ticket PR for {branch}")
+    if acceptance and station in _ACCEPTANCE_STATIONS:
+        failures.extend(_acceptance_failures(branch, acceptance))
     else:
-        try:
-            checks = github.finished_checks(pr["number"])
-        except RuntimeError as error:
-            failures.append(str(error))
-        else:
-            no_checks = not checks
-            failures.extend(f"CI check {check['name']} ended {check['state'].lower()}"
-                            for check in checks if check["bucket"] not in ("pass", "skipping"))
+        ci_failures, no_checks = _ci_check(branch)
+        failures.extend(ci_failures)
 
     changes = github.git("diff", "--no-renames", "--name-status", before, f"origin/{branch}").stdout.splitlines()
     deleted = []
