@@ -37,6 +37,11 @@ export const SETTINGS: {
     idle: string
     /** The frames a `running` or `waiting on CI` station's turns through, one a second. */
     spinner: readonly string[]
+    /**
+     * Each station state's cell in the header bar: its one-character glyph, and
+     * whether it draws dim instead of in the state's colour.
+     */
+    bar: Record<'done' | 'running' | 'waiting' | 'failed' | 'next' | 'notStarted', { glyph: string; dim: boolean }>
   }
 } = {
   colours: {
@@ -53,5 +58,13 @@ export const SETTINGS: {
     failed: '✗',
     idle: '○',
     spinner: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
+    bar: {
+      done: { glyph: '█', dim: false },
+      running: { glyph: '░', dim: false },
+      waiting: { glyph: '█', dim: false },
+      failed: { glyph: '█', dim: false },
+      next: { glyph: '░', dim: true },
+      notStarted: { glyph: '░', dim: true },
+    },
   },
 }

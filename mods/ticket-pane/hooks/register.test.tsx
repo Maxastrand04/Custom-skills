@@ -208,7 +208,8 @@ async function row(ui: any, name: string) {
 
 /** The bar cell for `name`, by its place on the medium route; undefined when the bar isn't drawn. */
 async function cell(ui: any, name: string) {
-  const cells = await ui.findAll({ type: 'Text', text: /^[█░]$/ })
+  const glyphs = new Set(Object.values(S.bar).map(c => c.glyph))
+  const cells = (await ui.findAll({ type: 'Text' })).filter((t: any) => glyphs.has(t.text))
   return cells[ROUTES.medium.indexOf(name)]
 }
 
@@ -1584,7 +1585,7 @@ test('a branch with no commits of its own shows no commit subject', async ($, on
   await row(ui, 'architect-ticket')
   const texts = await ui.findAll({ type: 'Text' })
   const dimNotRowOrCell = texts.filter(
-    (t: any) => t.props.dimColor && !/^[█░]$/.test(t.text) && !/^\S \S+-ticket /.test(t.text),
+    (t: any) => t.props.dimColor && !Object.values(S.bar).some(c => c.glyph === t.text) && !/^\S \S+-ticket /.test(t.text),
   )
   expect(dimNotRowOrCell).toEqual([])
   await ui.unmount()
@@ -1621,23 +1622,23 @@ test('the header counts finished stations out of the route', async ($, on) => {
   await ui.unmount()
 })
 
-test('the header counts a station waiting on CI as finished', async ($, on) => {
+test('the header leaves a station waiting on CI out of the count', async ($, on) => {
   const { w, ready } = await open($, on)
   w.subjects = [GREEN, ARCHITECT]
   w.pr = { url: PR_URL, checks: 'pending', comments: [] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: '2 of 5' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 of 5' })).toBeDefined()
   await ui.unmount()
 })
 
-test('the header counts a failed station as finished', async ($, on) => {
+test('the header leaves a failed station out of the count', async ($, on) => {
   const { w, ready } = await open($, on)
   w.subjects = [GREEN, ARCHITECT]
   w.pr = { url: PR_URL, checks: 'failing', comments: [] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: '2 of 5' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 of 5' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1647,7 +1648,7 @@ test('a done station fills its bar cell in the done colour', async ($, on) => {
   await ready()
   const ui = await mount($, 'terminal')
   const found = await cell(ui, 'architect-ticket')
-  expect([found?.text, found?.props.color]).toEqual(['█', C.done])
+  expect([found?.text, found?.props.color]).toEqual([S.bar.done.glyph, C.done])
   await ui.unmount()
 })
 
@@ -1658,7 +1659,7 @@ test('a station waiting on CI fills its bar cell in the waiting colour', async (
   await ready()
   const ui = await mount($, 'terminal')
   const found = await cell(ui, 'implement-ticket')
-  expect([found?.text, found?.props.color]).toEqual(['█', C.waiting])
+  expect([found?.text, found?.props.color]).toEqual([S.bar.waiting.glyph, C.waiting])
   await ui.unmount()
 })
 
@@ -1669,7 +1670,7 @@ test('a failed station fills its bar cell in the failed colour', async ($, on) =
   await ready()
   const ui = await mount($, 'terminal')
   const found = await cell(ui, 'implement-ticket')
-  expect([found?.text, found?.props.color]).toEqual(['█', C.failed])
+  expect([found?.text, found?.props.color]).toEqual([S.bar.failed.glyph, C.failed])
   await ui.unmount()
 })
 
@@ -1681,7 +1682,7 @@ test('a running station leaves its bar cell empty in the running colour', async 
   const ui = await mount($, 'terminal')
   await clock.advance(1000)
   const found = await cell(ui, 'implement-ticket')
-  expect([found?.text, found?.props.color]).toEqual(['░', C.running])
+  expect([found?.text, found?.props.color]).toEqual([S.bar.running.glyph, C.running])
   await ui.unmount()
 })
 
@@ -1691,7 +1692,7 @@ test('an unstarted station leaves its bar cell empty and dim', async ($, on) => 
   await ready()
   const ui = await mount($, 'terminal')
   const found = await cell(ui, 'pr-ticket')
-  expect([found?.text, found?.props.dimColor]).toEqual(['░', true])
+  expect([found?.text, found?.props.dimColor]).toEqual([S.bar.notStarted.glyph, true])
   await ui.unmount()
 })
 

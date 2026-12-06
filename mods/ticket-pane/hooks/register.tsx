@@ -64,9 +64,9 @@ export type Level = 'minor' | 'medium' | 'major'
  * commit is the first a station makes on the branch.
  */
 export const ROUTES: Readonly<Record<Level, readonly string[]>> = {
-  minor: ['execute-ticket', 'review-diff', 'pr-ticket'],
-  medium: ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
-  major: ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
+  'minor': ['execute-ticket', 'review-diff', 'pr-ticket'],
+  'medium': ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
+  'major': ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
 }
 
 /**
@@ -359,10 +359,10 @@ export function formatElapsed(ms: number): string {
  * 5. `The orchestrator stopped.`, when `progress.hasOrchestratorStopped`, in `stopped`.
  * 6. The header, when `ticket.level` is set: one row of `Text`s reading
  *    `<level>  <bar>  <n> of <total>`, the count `<n> of <total>` a `Text` of its own. `total` counts
- *    `progress.stations`; `n` counts those `done`, `waiting on CI` or
- *    `failed`. The bar has one `Text` per station in route order, holding
- *    only its cell: `█` in its state's colour when one of those three,
- *    `░` in `running` when `running`, else `░` dim.
+ *    `progress.stations`; `n` counts those `done`. The bar has one `Text`
+ *    per station in route order, holding only its cell: the state's `glyph`
+ *    from `SETTINGS.symbols.bar`, dim when its `dim` is set, else in the
+ *    state's colour.
  * 7. One `Text` per station, in `progress.stations` order, reading `<symbol> <station>  <state>`, the name padded with spaces to
  *    the longest name in `progress.stations`, then `  <timer>` when `since`
  *    is set, the timer `formatElapsed(now - since)`. The symbol comes from
@@ -398,20 +398,21 @@ export function ProgressView(
   const { Box, Text, Link } = elements
   const { colours, symbols } = SETTINGS
   const frame = symbols.spinner[Math.floor(now / 1000) % symbols.spinner.length]
-  const looks: Record<StationState, { colour?: string; symbol: string; isFinished: boolean }> = {
-    done: { colour: colours.done, symbol: symbols.done, isFinished: true },
-    'waiting on CI': { colour: colours.waiting, symbol: frame, isFinished: true },
-    failed: { colour: colours.failed, symbol: symbols.failed, isFinished: true },
-    running: { colour: colours.running, symbol: frame, isFinished: false },
-    next: { colour: colours.next, symbol: symbols.idle, isFinished: false },
-    'not started': { symbol: symbols.idle, isFinished: false },
+  const { bar } = symbols
+  const looks: Record<StationState, { colour?: string; symbol: string; cell: { glyph: string; dim: boolean } }> = {
+    'done': { colour: colours.done, symbol: symbols.done, cell: bar.done },
+    'waiting on CI': { colour: colours.waiting, symbol: frame, cell: bar.waiting },
+    'failed': { colour: colours.failed, symbol: symbols.failed, cell: bar.failed },
+    'running': { colour: colours.running, symbol: frame, cell: bar.running },
+    'next': { colour: colours.next, symbol: symbols.idle, cell: bar.next },
+    'not started': { symbol: symbols.idle, cell: bar.notStarted },
   }
   const width = Math.max(0, ...progress.stations.map(s => s.name.length))
-  const count = progress.stations.filter(s => looks[s.state].isFinished).length
+  const count = progress.stations.filter(s => s.state === 'done').length
   const checkWords = {
-    pending: ['checks running', colours.waiting],
-    passing: ['checks passing', colours.done],
-    failing: ['checks failing', colours.failed],
+    'pending': ['checks running', colours.waiting],
+    'passing': ['checks passing', colours.done],
+    'failing': ['checks failing', colours.failed],
   } as const
   const checks = progress.checks && checkWords[progress.checks]
   return (
@@ -426,15 +427,14 @@ export function ProgressView(
           <Text> </Text>
           <Box>
             <Text>{`${ticket.level}  `}</Text>
-            {progress.stations.map(s =>
-              looks[s.state].isFinished ? (
-                <Text key={s.name} color={looks[s.state].colour}>█</Text>
-              ) : s.state === 'running' ? (
-                <Text key={s.name} color={looks.running.colour}>░</Text>
+            {progress.stations.map(({ name, state }) => {
+              const { colour, cell } = looks[state]
+              return cell.dim ? (
+                <Text key={name} dimColor>{cell.glyph}</Text>
               ) : (
-                <Text key={s.name} dimColor>░</Text>
-              ),
-            )}
+                <Text key={name} color={colour}>{cell.glyph}</Text>
+              )
+            })}
             <Text>{'  '}</Text>
             <Text>{`${count} of ${progress.stations.length}`}</Text>
           </Box>
