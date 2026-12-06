@@ -375,7 +375,7 @@ export function formatElapsed(ms: number): string {
  *    turns once a second.
  *    The row is in its state's colour; `not started` has none and is dim.
  * 8. The PR row, when `progress.prUrl` is set: a `Link` to it
- *    labelled `PR`, then a `Text` reading `checks running` in `waiting`,
+ *    labelled `PR`, then two spaces and a `Text` reading `checks running` in `waiting`,
  *    `checks passing` in `done` or `checks failing` in `failed`, as
  *    `progress.checks` is `pending`, `passing` or `failing`; nothing after
  *    the link when it is undefined.
@@ -454,7 +454,12 @@ export function ProgressView(
           <Text> </Text>
           <Box>
             <Link href={progress.prUrl}>PR</Link>
-            {checks && <Text color={checks[1]}>{checks[0]}</Text>}
+            {checks && (
+              <>
+                <Text>{'  '}</Text>
+                <Text color={checks[1]}>{checks[0]}</Text>
+              </>
+            )}
           </Box>
         </>
       )}

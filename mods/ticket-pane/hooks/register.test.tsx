@@ -1748,6 +1748,18 @@ test('the PR line shows no check words when the head commit has no checks', asyn
   await ui.unmount()
 })
 
+test('the PR line separates the PR link from the check words with two spaces', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'passing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text)
+  const i = texts.indexOf('checks passing')
+  expect(texts[i - 1]).toBe('  ')
+  await ui.unmount()
+})
+
 // The newest commit subject
 
 test('the newest commit subject shows dimmed', async ($, on) => {
