@@ -482,7 +482,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
          from `HEAD`, and with `HEAD is not origin/<branch>` when the two
          commits differ. Either one skips the command. Otherwise runs
          `acceptance` through the shell in the current directory, its output
-         captured. Exit 0 passes. Any other exit fails with
+         discarded. Exit 0 passes. Any other exit fails with
          `acceptance command exited <code>`, and a command still running
          after `ACCEPTANCE_TIMEOUT_SECONDS` is killed and fails with
          `acceptance command still running after <minutes> minutes`.
