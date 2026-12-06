@@ -46,12 +46,12 @@ Run `orchestrator.py run <N> <branch> <level>` with the Bash tool and `run_in_ba
 
 ## Escalation
 
-Ask the user in this chat. Never post an escalation as a PR comment, and never send the user to a new session. Give the `Station`, `Step`, `Point`, `Evidence` and `Options` lines as the orchestrator printed them, and wait.
+Ask the user in this chat. Never post an escalation as a PR comment, and never send the user to a new session. Give the `Station`, `Step`, `Point`, `Evidence`, `Options`, `Harness` and `Model` lines as the orchestrator printed them, and wait.
 
 If the user says stop, stop. Otherwise restart the orchestrator at that station and step, and act on its exit code as in step 3:
 
 ```
-orchestrator.py run <N> <branch> <level> --resume <Station> <Step> <Model> --answer <first> --answer <second> ...
+orchestrator.py run <N> <branch> <level> --resume <Station> <Step> <Harness> <Model> --answer <first> --answer <second> ...
 ```
 
 Pass one `--answer` for every answer the user gave this station in this run, oldest first. Nothing else remembers them, since the orchestrator keeps no state between runs. See ADR-0015.

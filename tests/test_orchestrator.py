@@ -670,7 +670,7 @@ class ResumeTests(unittest.TestCase):
     def resume(self, model="opus"):
         return orc.run(N, BRANCH, "major", orc.Resume(
             station="refactor-ticket", step="5. Records", answers=("keep the helper", "drop the cache"),
-            model=model))
+            harness="claude", model=model))
 
     def test_skips_the_stations_before_the_resumed_one(self):
         """A resumed run starts at the resumed station."""
@@ -1089,13 +1089,13 @@ class CommandLineTests(unittest.TestCase):
     def test_resume_with_a_station_off_the_route_returns_2(self):
         """`--resume` naming a station the level doesn't run returns 2 and starts nothing."""
         self.w.red_branch()
-        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "execute-ticket", "1. Red", "sonnet")
+        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "execute-ticket", "1. Red", "claude", "sonnet")
         self.assertEqual((code, self.w.claude_calls()), (2, []))
 
-    def test_resume_with_an_unknown_model_returns_2(self):
-        """`--resume` with a model other than sonnet or opus returns 2 and starts nothing."""
+    def test_resume_with_an_empty_model_returns_2(self):
+        """`--resume` with an empty model returns 2 and starts nothing."""
         self.w.red_branch()
-        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "haiku")
+        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "claude", "")
         self.assertEqual((code, self.w.claude_calls()), (2, []))
 
     def test_resume_starts_the_named_station_on_its_model(self):
@@ -1103,7 +1103,7 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
-        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "claude", "opus",
                   "--answer", "keep the helper", "--answer", "drop the cache")
         first = self.w.claude_calls()[0]
         self.assertEqual((first["station"], first["model"]), ("refactor-ticket", "opus"))
@@ -1113,7 +1113,7 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
-        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "claude", "opus",
                   "--answer", "keep the helper", "--answer", "drop the cache")
         prompt = self.w.claude_calls()[0]["prompt"]
         self.assertLess(prompt.index("keep the helper"), prompt.index("drop the cache"))
