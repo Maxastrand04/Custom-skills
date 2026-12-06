@@ -70,6 +70,7 @@ function world(on: On, start: { branch?: string; issues?: Record<number, Issue>;
     // Reading one PR comment fails, or editing it does.
     isCommentReadDown: false,
     isWriteDown: false,
+    commentWriteGate: undefined as Promise<void> | undefined,
     // Every edit made to a PR comment, by id (701 plus its index in `pr.comments`).
     writes: [] as { id: number; body: string }[],
     // undefined: every open is placed; a string: refused with that reason.
@@ -106,7 +107,7 @@ function world(on: On, start: { branch?: string; issues?: Record<number, Issue>;
       ...(e.run_in_background ? { backgroundTaskId: 'task-1' } : {}),
     },
   }))
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     if (e.argv[0] === 'git' && e.argv.includes('log')) return ran(0, gitLog(e.argv, w.subjects.map(subject => ({ subject, at: w.newestAt }))))
     if (e.argv[0] === 'git') return ran(0, w.branch ? `${w.branch}\n` : '')
     if (e.argv[0] === 'gh' && e.argv.includes('issue') && e.argv.includes('view')) {
@@ -130,7 +131,9 @@ function world(on: On, start: { branch?: string; issues?: Record<number, Issue>;
       const isPatch = e.argv.some((a, i) => (a === '-X' || a === '--method') && e.argv[i + 1] === 'PATCH')
       if (body === undefined) return ran(1, '')
       if (!isPatch) return w.isCommentReadDown ? ran(1, '') : ran(0, JSON.stringify({ body }))
-      if (w.isWriteDown) return ran(1, '')
+      const isWriteDown = w.isWriteDown
+      await w.commentWriteGate
+      if (isWriteDown) return ran(1, '')
       const field = e.argv.find((a, i) => e.argv[i - 1] === '-f' && a.startsWith('body='))
       if (field === undefined) return ran(1, '')
       w.pr!.comments[at] = field.slice('body='.length)
@@ -2151,6 +2154,25 @@ test('a press keeps a tick made on GitHub since the last read', async ($, on) =>
   expect(w.writes[0]?.body).toContain(`- [x] ${OVERRIDE}`)
   await ui.unmount()
 })
+
+for (const firstWriteFails of [false, true]) {
+  test(`two overlapping presses save the second tick when the first save ${firstWriteFails ? 'fails' : 'succeeds'}`, async ($, on) => {
+    const { clock, w, ui } = await openDecisions($, on)
+    let release!: () => void
+    w.commentWriteGate = new Promise<void>(resolve => { release = resolve })
+    w.isWriteDown = firstWriteFails
+    await ui.press({ key: SPLIT_LABEL })
+    await settle(clock)
+    await ui.press({ key: OVERRIDE_LABEL })
+    await settle(clock)
+    w.isWriteDown = false
+    release()
+    await settle(clock)
+    const afterFirst = firstWriteFails ? DECISIONS : DECISIONS.replace(`- [ ] ${SPLIT}`, `- [x] ${SPLIT}`)
+    expect(w.pr!.comments[0]).toBe(afterFirst.replace(`- [ ] ${OVERRIDE}`, `- [x] ${OVERRIDE}`))
+    await ui.unmount()
+  })
+}
 
 test('ticking works off the ticket branch', async ($, on) => {
   const { clock, w, ui } = await openDecisions($, on)

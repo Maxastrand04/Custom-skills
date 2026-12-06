@@ -659,6 +659,8 @@ type Pane = {
   view?: 'ticket' | 'progress'
   /** The last good read of the decisions comment: its id and checkboxes. */
   decisions?: { id: number; list: Decision[] }
+  /** The last queued checkbox save, retained across ticket changes until it finishes. */
+  decisionWrite?: Promise<void>
 }
 
 function progressOf(pane: Pane): Progress {
@@ -851,9 +853,16 @@ function commentBody(stdout: string): string {
   return String(JSON.parse(stdout).body ?? '')
 }
 
-/** Flips one checkbox on GitHub: fresh read, set, write, then shows what GitHub saved. A failure toasts and changes nothing shown. */
-async function tickOnGitHub($: Engine, pane: Pane, decision: Decision): Promise<void> {
+/** Queues a checkbox save after earlier presses finish, keeping the comment id from this press. */
+function tickOnGitHub($: Engine, pane: Pane, decision: Decision): Promise<void> {
   const id = pane.decisions?.id
+  const write = () => writeDecision($, pane, id, decision)
+  pane.decisionWrite = (pane.decisionWrite ?? Promise.resolve()).then(write, write)
+  return pane.decisionWrite
+}
+
+/** Flips one checkbox on GitHub: fresh read, set, write, then shows what GitHub saved. A failure toasts and changes nothing shown. */
+async function writeDecision($: Engine, pane: Pane, id: number | undefined, decision: Decision): Promise<void> {
   const fail = () => void $.ui.toast(TICK_FAILED_TOAST)
   if (id === undefined) return fail()
   const path = `repos/{owner}/{repo}/issues/comments/${id}`
@@ -946,7 +955,8 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
  * clears the decisions; a read that fails, or none because the pane is off the
  * ticket's branch, keeps the last ones. The progress view draws
  * `DecisionsView` with them below `ProgressView` and above the flip button;
- * the ticket view never does. A press on a decision:
+ * the ticket view never does. Each press waits for earlier checkbox saves to
+ * finish, keeping the comment id from the press, then:
  * 1. Reads that comment fresh with `gh api repos/{owner}/{repo}/issues/comments/<id>`.
  * 2. Sets it with `tickDecision(<fresh body>, decision, !decision.isTicked)`.
  * 3. Writes the result with
