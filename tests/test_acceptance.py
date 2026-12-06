@@ -37,6 +37,14 @@ class CommandLineAcceptanceTests(unittest.TestCase):
         self.w.red_branch()
         self.assertEqual(self.main("run", "7", BRANCH, "medium"), 2)
 
+    def test_missing_acceptance_prints_usage(self):
+        """A major run without `--acceptance` prints usage to stderr."""
+        self.w.red_branch()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            orc.main(["run", "7", BRANCH, "major"])
+        self.assertIn("--acceptance <command>", err.getvalue())
+
     def test_empty_acceptance_returns_2(self):
         """An empty `--acceptance` command returns 2."""
         self.w.red_branch()
