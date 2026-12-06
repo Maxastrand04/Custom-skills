@@ -273,6 +273,57 @@ function legsOf(number: number, subjects: readonly string[]): (string | undefine
   })
 }
 
+/** One checkbox in the ticket PR's decisions comment, per ADR-0019. */
+export type Decision = {
+  /** The summary of the fold it sits in, trimmed: the station that decided it. */
+  station: string
+  /** The line after its box, trimmed, Markdown as is: `Was: ... Now: ...` for an override. */
+  text: string
+  /** True for `[x]` or `[X]`, false for `[ ]`. */
+  isTicked: boolean
+}
+
+/**
+ * The decisions reader: every checkbox in one decisions comment's body.
+ *
+ * A checkbox is a line reading `- [ ] <text>`, `- [x] <text>` or `- [X] <text>`,
+ * `*` in place of `-` too, inside a `<details><summary><station></summary>`
+ * fold. Plain bullets, lines outside a fold, and a box with no text after it
+ * are not checkboxes. The caller picks the comment: this reads any body as
+ * given, so an older `## <station> decisions` comment never reaches it.
+ *
+ * Pure: it reads nothing and raises nothing.
+ *
+ * @param body the comment's body, Markdown, as GitHub gives it
+ * @returns its checkboxes in the order they appear, ticked or not; empty when
+ *   it has none
+ */
+export function readDecisions(body: string): Decision[] {
+  throw new Error('not implemented')
+}
+
+/**
+ * The decisions writer: a decisions comment's body with one checkbox set.
+ *
+ * It finds the first checkbox `readDecisions` would read from `body` whose
+ * `station` and `text` equal `decision`'s, whatever its tick, and sets its
+ * box to `[x]` when `isTicked`, else `[ ]`. Every other character of `body`,
+ * other boxes and line endings included, stays as it was. A box already in
+ * that state still counts as found.
+ *
+ * Pure: it reads nothing and raises nothing.
+ *
+ * @param body the comment's body as GitHub gives it, read fresh just before
+ *   the write so ticks and lines added since the pane's last read survive
+ * @param decision the checkbox to set; only its `station` and `text` count
+ * @param isTicked the state to set it to
+ * @returns the new body, or undefined when no checkbox in `body` matches,
+ *   such as when a station has since rewritten that line
+ */
+export function tickDecision(body: string, decision: Decision, isTicked: boolean): string | undefined {
+  throw new Error('not implemented')
+}
+
 /** The ticket the pane shows, and the two notes that can sit above it. */
 export type ShownTicket = {
   /** The issue number, always above 0. */
@@ -472,6 +523,41 @@ export function ProgressView(
     </Box>
   )
 }
+
+/**
+ * The decisions checklist: the decisions comment's checkboxes as buttons,
+ * drawn with the surface's own elements. The pane draws it below
+ * `ProgressView` and above the flip button, in the progress view only.
+ *
+ * Top to bottom:
+ * 1. One empty row.
+ * 2. A `Text` reading `Decisions  <n> of <total> ticked`, `total` counting
+ *    `decisions` and `n` those ticked.
+ * 3. One `Button` per decision, the unticked ones first, then the ticked
+ *    ones, each group in `decisions` order. Its label reads
+ *    `[ ] <station>: <text>`, or `[x] ...` when ticked, and is also its `key`.
+ *    The first nine carry hotkeys `1` to `9` in that order, so a tick that
+ *    moves a decision to the ticked group moves the hotkeys of those after it.
+ *    Pressing one calls `onPress` with that decision as given.
+ *
+ * It draws the same on every surface, reads nothing and raises nothing.
+ *
+ * @param elements the surface's elements, as `$.ui.resolve(e)` returns them
+ * @param decisions the checkboxes `readDecisions` gave, in comment order
+ * @param onPress what a press does; the view itself changes no state
+ * @returns the checklist, or undefined when `decisions` is empty, so no
+ *   header shows
+ */
+export function DecisionsView(
+  elements: Elements[RenderSurface],
+  decisions: readonly Decision[],
+  onPress: (decision: Decision) => void,
+): RenderElement | undefined {
+  throw new Error('not implemented')
+}
+
+/** The toast for a tick or untick that didn't land on GitHub, shown with `$.ui.toast`. */
+export const TICK_FAILED_TOAST = "Couldn't save that to GitHub. The box is as it was."
 
 /** The key that flips the pane between the ticket view and the progress view. */
 export const FLIP_KEY = 'v'
@@ -772,6 +858,24 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
  * labelled `Show progress` or `Show ticket`, that flips to the other view
  * at any time, started or not; after a flip the pane stays where the person
  * put it until the shown ticket changes.
+ *
+ * Decisions. From the same `gh pr view` read, which also asks for each
+ * comment's `url`, it takes the oldest comment whose first line is exactly
+ * `## Decisions` and reads its body with `readDecisions`; the comment's id is
+ * the number after `#issuecomment-` in its `url`. A read with no such comment
+ * clears the decisions; a read that fails, or none because the pane is off the
+ * ticket's branch, keeps the last ones. The progress view draws
+ * `DecisionsView` with them below `ProgressView` and above the flip button;
+ * the ticket view never does. A press on a decision:
+ * 1. Reads that comment fresh with `gh api repos/{owner}/{repo}/issues/comments/<id>`.
+ * 2. Sets it with `tickDecision(<fresh body>, decision, !decision.isTicked)`.
+ * 3. Writes the result with
+ *    `gh api -X PATCH repos/{owner}/{repo}/issues/comments/<id> -f body=<new body>`.
+ * 4. Reads GitHub's answer, the saved comment, with `readDecisions`, makes
+ *    that the shown decisions and redraws.
+ * A failed read, an undefined from `tickDecision`, or a failed write toasts
+ * TICK_FAILED_TOAST and changes nothing shown. Writing works off the
+ * ticket's branch too, since it needs only the id from the last read.
  *
  * The session's run, for the shown ticket only:
  * - A Bash call whose command runs `orchestrator.py run <n>` with
