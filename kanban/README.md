@@ -23,7 +23,7 @@ Run `map-epic` or `new-ticket` first. They label each ticket with how much of yo
 - `effort:medium`, `effort:major` and `effort:minor` run `tdd-ticket`. It grills the interface with you on `medium` and `major`, then runs every later station headless and asks you only at a station's hard stop. On `minor` it runs `execute-ticket` and `review-diff` with no grill. You next see the PR.
 - `effort:trivial` is an ordinary session where you watch the agent and check what no test reaches.
 
-The six stations `architect-ticket`, `implement-ticket`, `refactor-ticket`, `unit-test-ticket`, `execute-ticket` and `review-diff` are model-invoked so the orchestrator's headless sessions can load them through the Skill tool. `tdd-ticket` remains user-invoked. You can still run the stations by hand, in the order `tdd-ticket` would.
+The five stations `implement-ticket`, `refactor-ticket`, `unit-test-ticket`, `execute-ticket` and `review-diff` are user-invoked, and the orchestrator starts each one by slash command. `architect-ticket` stays model-invoked so `tdd-ticket` can invoke it in its own chat, while `tdd-ticket` itself remains user-invoked. You can still run the stations by hand, in the order `tdd-ticket` would.
 
 ## Every branch has a ticket PR
 

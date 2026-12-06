@@ -1,6 +1,7 @@
 ---
 name: execute-ticket
-description: Use when executing an effort:minor ticket unattended, or when tdd-ticket starts its minor route. Takes the ticket reference as its argument.
+description: Executes an effort:minor ticket unattended, red-green-refactor in one session, and hands the branch to pr-ticket for review. Takes the ticket reference as its argument.
+disable-model-invocation: true
 ---
 
 # execute-ticket

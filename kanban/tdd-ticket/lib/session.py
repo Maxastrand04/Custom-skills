@@ -20,8 +20,8 @@ def run(model, prompt):
             ["claude", "-p", "--model", model, "--max-budget-usd", _BUDGET_USD,
              *(arg for folder in ADDED_DIRS for arg in ("--add-dir", folder)),
              "--allowedTools", *ALLOWED_TOOLS, "--disallowedTools", *DISALLOWED_TOOLS,
-             "--output-format", "json"],
-            input=prompt, capture_output=True, text=True)
+             "--output-format", "json", "--", prompt],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True)
         return json.loads(proc.stdout).get("result") or ""
     except (OSError, ValueError, AttributeError):
         return ""
