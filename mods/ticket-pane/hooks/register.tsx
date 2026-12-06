@@ -119,7 +119,8 @@ export type TicketPr = {
  * prompt for a by-hand run.
  */
 export type SessionRun =
-  | { kind: 'orchestrator'; isAlive: boolean; startedAt: number }
+  | { kind: 'orchestrator'; isAlive: true; startedAt: number }
+  | { kind: 'orchestrator'; isAlive: false }
   | { kind: 'by-hand'; station: string; startedAt: number }
 
 /** One poll's reading, everything `readProgress` works from. */
@@ -242,7 +243,9 @@ export function readProgress(input: ProgressInput): Progress {
           : 'not started'
     let since: number | undefined
     if (at !== undefined && state === 'waiting on CI') since = at
-    if (at !== undefined && state === 'running') since = Math.max(at, run?.startedAt ?? at)
+    if (at !== undefined && state === 'running') {
+      since = run && 'startedAt' in run ? Math.max(at, run.startedAt) : at
+    }
     return since === undefined ? { name, state } : { name, state, since }
   })
 
@@ -622,12 +625,16 @@ async function readTicketProgress($: Engine, pane: Pane, branch: string | undefi
   if (pane.run?.kind === 'by-hand' && marks(pane, pane.run.station) > (pane.marksAtStart ?? 0)) pane.run = undefined
 }
 
+function invalidate($: Engine): Promise<void> {
+  return Promise.resolve($.ui.invalidate('ui.render')).then(() => undefined, () => undefined)
+}
+
 // Opening an id already open retitles it and redraws it from `pane.shown`.
 async function show($: Engine, pane: Pane): Promise<{ isPlaced: boolean; reason?: string }> {
   const opened = await $.ui
     .open({ id: PANE_ID, title: `Ticket #${pane.shown!.number}` })
     .catch((err: unknown) => ({ isPlaced: false, reason: String(err) }))
-  await Promise.resolve($.ui.invalidate('ui.render')).catch(() => undefined)
+  await invalidate($)
   return opened
 }
 
@@ -680,7 +687,7 @@ async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand
 
   const opened = await show($, pane)
   pane.timer ??= $.clock.every(BRANCH_CHECK_MS, () => void followBranch($, pane).catch(() => undefined))
-  pane.ticker ??= $.clock.every(REDRAW_MS, () => void Promise.resolve($.ui.invalidate('ui.render')).catch(() => undefined))
+  pane.ticker ??= $.clock.every(REDRAW_MS, () => void invalidate($))
   if (!opened.isPlaced) return toast($, { kind: 'not-placed', reason: opened.reason ?? 'not placed', byCommand })
   return isRead ? `Ticket pane shows #${n}.` : `Couldn't reach GitHub for #${n}. The pane keeps #${pane.shown.number}.`
 }
