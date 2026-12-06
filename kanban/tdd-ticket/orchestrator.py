@@ -312,8 +312,9 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     A HarnessHalt from the harness ends the run as a "halt" without a retry
     or validation, naming the station and the harness and model that raised
     it, with the HarnessHalt's `point` and `evidence`. Its `step` is the
-    step the station started at when the session left no result block, as
-    with a rejected model, and its result block's step otherwise.
+    step named by the result block in the HarnessHalt's `result`, or the
+    step the station started at when `result` holds no block, as with a
+    rejected model.
 
     On "medium" and "major", with no `resume`, the run first checks that
     `origin/<branch>` ends in this ticket's `architect red` commit, and ends

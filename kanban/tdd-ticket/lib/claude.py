@@ -37,12 +37,12 @@ class Claude:
 
         Raises HarnessHalt:
 
-        - when Claude rejects `model`, its point naming the model and its
-          evidence Claude's error line;
+        - when Claude rejects `model`, its point naming the model, its
+          evidence Claude's error line, and its result "";
         - after the session ends, when it asked for any tool that matches
           no rule in `ALLOWED_TOOLS` or `DISALLOWED_TOOLS`, its point naming
-          every such tool. A tool denied by a rule in `DISALLOWED_TOOLS`,
-          such as `rm`, is not a halt, since those rules steer a station to
-          the allowed form.
+          every such tool and its result the session's final message. A
+          tool denied by a rule in `DISALLOWED_TOOLS`, such as `rm`, is not
+          a halt, since those rules steer a station to the allowed form.
         """
         raise NotImplementedError

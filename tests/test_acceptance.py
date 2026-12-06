@@ -465,6 +465,13 @@ class DeniedToolTests(unittest.TestCase):
         with self.assertRaises(HarnessHalt):
             Claude({"budget_usd": 5}).run("sonnet", "implement-ticket")
 
+    def test_the_denial_halt_carries_the_final_message(self):
+        """`Claude.run`'s denial HarnessHalt carries the session's final message, result block and all."""
+        self.unlisted(step="4. Green loop")
+        with self.assertRaises(HarnessHalt) as caught:
+            Claude({"budget_usd": 5}).run("sonnet", "implement-ticket")
+        self.assertIn("Step      4. Green loop", caught.exception.result)
+
 
 class SpentCapTests(unittest.TestCase):
     def setUp(self):

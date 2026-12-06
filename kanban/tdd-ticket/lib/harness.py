@@ -15,13 +15,17 @@ class HarnessHalt(Exception):
     the CLI rejects or a tool outside the harness's lists.
 
     `point` is one line saying what stopped it. `evidence` is what the CLI
-    reported, one line, or "".
+    reported, one line, or "". `result` is the session's final message when
+    the session ran to its end, as after a denied tool, so the caller can
+    read its result block; it is "" when no session ran, as with a rejected
+    model.
     """
 
-    def __init__(self, point: str, evidence: str = ""):
+    def __init__(self, point: str, evidence: str = "", result: str = ""):
         super().__init__(point)
         self.point = point
         self.evidence = evidence
+        self.result = result
 
 
 class Harness(Protocol):
