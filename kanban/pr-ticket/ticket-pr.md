@@ -69,7 +69,7 @@ Reversing something the user settled in the grill is a hard stop too. It always 
 
 Each line is one sentence of at most 20 words, the decision first, then `because` and the reason. An override line, in step 3's shape, keeps `<old decision>` and `<new decision>` to a short clause each and runs at most 30 words. When a line won't fit, drop what the diff already shows, such as file paths and how the code does it, and keep what was chosen and why. Never split it into two lines. Write a plain bullet when a later station can still change the decision, and a checkbox, `- [ ]`, when none can. The station's own instructions say which of its decisions those are. The user ticks the checkboxes on GitHub or in the ticket pane.
 
-Find the comment with `gh api repos/{owner}/{repo}/issues/<PR>/comments --paginate --jq '.[] | select(.body | startswith("## Decisions")) | {id, body}'`. Older comments headed `## <station> decisions` are not it, so leave them alone.
+Find the comment with `gh api -X GET repos/{owner}/{repo}/issues/<PR>/comments --paginate --jq '.[] | select(.body | startswith("## Decisions")) | {id, body}'`. Older comments headed `## <station> decisions` are not it, so leave them alone.
 
 1. **Read it first.** Before its first edit, the station reads the decisions comment.
 2. **Keep what you agree with.** Write nothing about it.

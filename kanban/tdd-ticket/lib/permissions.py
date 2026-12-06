@@ -22,11 +22,13 @@ ALLOWED_TOOLS = (
     # Writing git, on the ticket branch.
     "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "Bash(git checkout:*)",
     "Bash(git restore:*)", "Bash(git worktree:*)", "Bash(git mv:*)", "Bash(git rm:*)",
-    # The ticket and its PR. No `gh api`, no merge, no close.
+    # The ticket and its PR. Only comment read/patch on `gh api`; no merge, no close.
     "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh pr view:*)",
     "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh pr create:*)",
     "Bash(gh pr comment:*)", "Bash(gh pr edit:*)", "Bash(gh pr ready:*)",
     "Bash(gh pr reopen:*)", "Bash(gh repo view:*)",
+    "Bash(gh api -X GET repos/*/*/issues/*/comments *)",
+    "Bash(gh api -X PATCH repos/*/*/issues/comments/* *)",
     # Common test runners.
     "Bash(python3 -m unittest:*)", "Bash(python3 -m pytest:*)", "Bash(pytest:*)",
     "Bash(uv run pytest:*)", "Bash(npm test:*)", "Bash(npm run test:*)", "Bash(pnpm test:*)",
