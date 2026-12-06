@@ -1033,32 +1033,32 @@ class CommandLineTests(unittest.TestCase):
     def test_run_done_returns_0(self):
         """A done run returns 0."""
         self.w.red_branch()
-        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 0)
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[0], 0)
 
     def test_run_done_prints_status_and_pr(self):
         """A done run prints its status and PR URL."""
         self.w.red_branch()
-        _, out = self.main("run", "7", BRANCH, "major")
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
         self.assertEqual((self.line(out, "Status"), self.line(out, "PR")), ("done", PR_URL))
 
     def test_run_done_prints_the_report(self):
         """A done run prints pr-ticket's report verbatim."""
         self.w.red_branch()
-        self.assertIn(REPORT, self.main("run", "7", BRANCH, "major")[1])
+        self.assertIn(REPORT, self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[1])
 
     def test_run_halt_returns_3(self):
         """A halted run returns 3."""
         self.w.red_branch()
         self.w.script("implement-ticket", {"result": "halt", "commits": [], "step": "4. Green loop",
                                            "point": "the stub can't express it"})
-        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 3)
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[0], 3)
 
     def test_run_halt_prints_what_a_restart_needs(self):
         """A halted run prints the station, step and model a restart needs."""
         self.w.red_branch()
         self.w.script("implement-ticket", {"result": "halt", "commits": [], "step": "4. Green loop",
                                            "point": "the stub can't express it"})
-        _, out = self.main("run", "7", BRANCH, "major")
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
         self.assertEqual([self.line(out, k) for k in ("Status", "Station", "Step", "Point", "Model")],
                          ["halt", "implement-ticket", "4. Green loop", "the stub can't express it", "sonnet"])
 
@@ -1071,7 +1071,7 @@ class CommandLineTests(unittest.TestCase):
     def test_run_stop_returns_1(self):
         """A run that can't start returns 1."""
         self.w.branch()
-        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 1)
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[0], 1)
 
     def test_answer_without_resume_returns_2(self):
         """`--answer` without `--resume` returns 2."""
@@ -1101,7 +1101,8 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
-        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+        self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                  "--resume", "refactor-ticket", "5. Records", "opus",
                   "--answer", "keep the helper", "--answer", "drop the cache")
         first = self.w.claude_calls()[0]
         self.assertEqual((first["station"], first["model"]), ("refactor-ticket", "opus"))
@@ -1111,7 +1112,8 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
-        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+        self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                  "--resume", "refactor-ticket", "5. Records", "opus",
                   "--answer", "keep the helper", "--answer", "drop the cache")
         prompt = self.w.claude_calls()[0]["prompt"]
         self.assertLess(prompt.index("keep the helper"), prompt.index("drop the cache"))
