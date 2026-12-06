@@ -14,7 +14,7 @@ The branch is finished and committed. You push it, rewrite its **ticket PR** fro
 
 **You never edit code or tests.** A problem you find goes in `For the reviewer`, not into a commit.
 
-`pr-shape.md` and `ticket-pr.md` sit beside this `SKILL.md`. Read both from this skill's directory, never from the repo. You never amend the Spec, so from `ticket-pr.md` you only need Open or reuse it, Where notes go, Decision notes and Current Spec.
+`pr-shape.md` and `ticket-pr.md` sit beside this `SKILL.md`. Read both from this skill's directory, never from the repo. You never amend the Spec, so from `ticket-pr.md` you only need Open or reuse it, Where notes go and Current Spec.
 
 **You never stop to ask.** Where a step or `ticket-pr.md` would ask the user something, take the way forward the step names, write the PR anyway, and put the open question in `For the reviewer` as a yellow item. The reviewer tackles it on GitHub. The only halts are Committed and Green in step 1, and a PR that already merged per `ticket-pr.md`.
 
@@ -42,7 +42,7 @@ Keep the suite's pass count for Evidence.
 - **The diff.** `git diff <base>...HEAD`, read in full, so the Summary describes the code and not the commit messages.
 - **The tests.** Find the tests that turned green on this branch, as `pr-shape.md`'s Evidence says. Then compare every test file the diff adds or moves with where and how the repo's other tests live. A test file off the project's convention, such as a per-ticket acceptance file left beside the module tests, is a yellow reviewer item.
 - **The review note.** A comment on the issue or the ticket PR whose first line is a review station's heading, `## <skill name> note`, or a GitHub review on the PR. Read them with `gh issue view <N> --json comments`, `gh pr view <PR> --json comments,reviews`. Take the newest. Then list the commits made after its `createdAt` with `git log <base>..HEAD --format='%h %cI %s'`. Compare them as times, not strings, since git prints a local offset and GitHub prints UTC. The **skip list** is the types `test`, `docs` and `chore`, with or without a scope, as in `test:` or `docs(readme):`. A later commit whose subject opens with a skip-list type leaves the note current, since it changes no code behaviour. Any other later commit, typed or not, means the note no longer covers `HEAD`.
-- **Reviewer items.** Every `For the reviewer` line in the issue and ticket PR comments, plus one yellow item per row in the note's `Found, not fixed` table. Add one line per amendment note, naming the Spec lines it changed and linking the note. Add one yellow item per override line and per `Decided, unchecked` line in a decisions note, per Decision notes in `ticket-pr.md`, naming the station that wrote it. An item about code outside the ticket's scope that the change breaks moves to Blast radius instead.
+- **Reviewer items.** Every `For the reviewer` line in the issue and ticket PR comments, plus one yellow item per row in the note's `Found, not fixed` table. Add one line per amendment note, naming the Spec lines it changed and linking the note. The decisions comment and older `## <station> decisions` comments make no items, and decisions never keep the PR a draft (ADR-0019). An item about code outside the ticket's scope that the change breaks moves to Blast radius instead.
 
 ## 3. Write the body
 

@@ -36,9 +36,9 @@ Post every progress note, review note, finding, `For the reviewer` item and hand
 
 Branches started before this contract keep their earlier notes on the issue. When reading history, read both: `gh issue view <N> --comments` and `gh pr view <PR> --comments`.
 
-## Decision notes
+## Decisions comment
 
-A station started with the line `Option: orchestrated` halts only on a hard stop. At every other point where it would ask the user or wait, it decides, writes the decision down, and carries on. Without that line, nothing in this section applies.
+A station started with the line `Option: orchestrated` halts only on a hard stop. At every other point where it would ask the user or wait, it decides, writes the decision in the decisions comment, and carries on. Without that line, nothing in this section applies.
 
 **Hard stops.** The station halts here exactly as it would without the option:
 
@@ -49,19 +49,35 @@ A station started with the line `Option: orchestrated` halts only on a hard stop
 
 Reversing something the user settled in the grill is a hard stop too. It always lands in the stubs, the acceptance tests or the records, so the stops above already catch it. A check that the station can start at all, such as a missing handoff, is no decision and still halts.
 
-**Read the earlier notes first.** Before its first edit, the station reads every ticket PR comment whose first line is `## <name> decisions`. It keeps each earlier decision it agrees with and writes nothing about it. It changes the code for each one it disagrees with, and writes an override line. An override is a decision, so it can't cross a hard stop. A decision outside what the station may edit, such as code for a station that edits only tests, stays as it is.
-
-**The note.** One comment per station run, posted on the ticket PR before the station's own report, and only when the station decided or overrode something:
+**The decisions comment.** Every decision lives in one comment on the ticket PR, never in the PR body or a station's report (ADR-0019). Its first line is `## Decisions`, exactly, and it holds one fold per station:
 
 ```md
-## <station> decisions
+## Decisions
 
-- **Decided** <what, one line>. Why: <one line>.
-- **Decided, unchecked** <what, one line>. Why: <one line>.
-- **Overrode** <earlier station>: <the earlier decision>. Now: <what changed>. Why: <one line>.
+<details><summary><earlier station></summary>
+
+- Kept retries at 3, because the API rate-limits.
+- [ ] Was: Cached the token per request. Now: Cached it per session, because a request refetched it 40 times.
+
+</details>
+<details><summary><your station></summary>
+
+- [ ] Split `parse` from `load`, because the CLI reads stdin without a file.
+
+</details>
 ```
 
-Write `Decided, unchecked` when no later station can change what you decided. The station's own instructions say which of its decisions those are. Every override line and every unchecked decision becomes a yellow item on the PR. A plain `Decided` line doesn't, since a later station already kept it or overrode it.
+Each line is one sentence of at most 20 words, the decision first, then `because` and the reason. An override line, in step 3's shape, keeps `<old decision>` and `<new decision>` to a short clause each and runs at most 30 words. When a line won't fit, drop what the diff already shows, such as file paths and how the code does it, and keep what was chosen and why. Never split it into two lines. Write a plain bullet when a later station can still change the decision, and a checkbox, `- [ ]`, when none can. The station's own instructions say which of its decisions those are. The user ticks the checkboxes on GitHub or in the ticket pane.
+
+Find the comment with `gh api -X GET repos/{owner}/{repo}/issues/<PR>/comments --paginate --jq '.[] | select(.body | startswith("## Decisions")) | {id, body}'`. Older comments headed `## <station> decisions` are not it, so leave them alone.
+
+1. **Read it first.** Before its first edit, the station reads the decisions comment.
+2. **Keep what you agree with.** Write nothing about it.
+3. **Override what you don't.** Change the code, then rewrite that line in place, in the earlier station's fold, as an unticked checkbox: `- [ ] Was: <old decision>. Now: <new decision>, because <why>.` This resets a ticked line too. An override is a decision, so it can't cross a hard stop. A decision outside what the station may edit, such as code for a station that edits only tests, stays as it is.
+4. **Add your fold.** Put it after the last fold, or replace your own fold if a retry of this station left one.
+5. **Re-read right before writing.** Fetch the comment again and apply steps 3 and 4 to that copy, so every tick made since step 1 stays ticked. Then save it with `gh api -X PATCH repos/{owner}/{repo}/issues/comments/<id> -F body=@<file>`, from a temp file outside the repo. With no comment yet, post one with `gh pr comment <PR> --body-file <file>`.
+
+A station that decided and overrode nothing writes nothing, and creates no comment. Its report comment never lists decisions.
 
 ## Current Spec
 
