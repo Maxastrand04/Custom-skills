@@ -1,5 +1,7 @@
 import type { Elements, Engine, Register, RenderElement, RenderSurface } from 'claude-code'
 
+import { SETTINGS } from '../lib/settings'
+
 /** The id of the one pane this Mod opens, and its `ui.render` matcher. */
 export const PANE_ID = 'ticket-pane'
 
@@ -229,18 +231,26 @@ export function readProgress(input: ProgressInput): Progress {
   }
   if (!route) next = -1
 
+  const at = input.newestCommitAt
+  const stations = names.map((name, i) => {
+    const state: StationState = finished.includes(name)
+      ? finishedState(name)
+      : i === running
+        ? 'running'
+        : i === next
+          ? 'next'
+          : 'not started'
+    let since: number | undefined
+    if (at !== undefined && state === 'waiting on CI') since = at
+    if (at !== undefined && state === 'running') since = Math.max(at, run?.startedAt ?? at)
+    return since === undefined ? { name, state } : { name, state, since }
+  })
+
   return {
-    stations: names.map((name, i) => ({
-      name,
-      state: finished.includes(name)
-        ? finishedState(name)
-        : i === running
-          ? 'running'
-          : i === next
-            ? 'next'
-            : 'not started',
-    })),
+    stations,
     prUrl: pr?.url,
+    checks: pr?.checks,
+    newestSubject: input.subjects[0],
     isLabelMissing: !level,
     hasOrchestratorStopped: run?.kind === 'orchestrator' && !run.isAlive,
     hasStarted: finished.length > 0,
@@ -329,7 +339,9 @@ export function TicketView(
  * @returns the timer text
  */
 export function formatElapsed(ms: number): string {
-  throw new Error('not implemented')
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const two = (n: number) => String(n).padStart(2, '0')
+  return s >= 3600 ? `${Math.floor(s / 3600)}h ${two(Math.floor((s % 3600) / 60))}m` : `${Math.floor(s / 60)}m ${two(s % 60)}s`
 }
 
 /**
@@ -384,17 +396,74 @@ export function ProgressView(
   now: number,
 ): RenderElement {
   const { Box, Text, Link } = elements
+  const { colours, symbols } = SETTINGS
+  const colourOf: Record<StationState, string | undefined> = {
+    done: colours.done,
+    running: colours.running,
+    'waiting on CI': colours.waiting,
+    failed: colours.failed,
+    next: colours.next,
+    'not started': undefined,
+  }
+  const isFinished = (st: StationState) => st === 'done' || st === 'waiting on CI' || st === 'failed'
+  const width = Math.max(0, ...progress.stations.map(s => s.name.length))
+  const frame = symbols.spinner[Math.floor(now / 1000) % symbols.spinner.length]
+  const symbolOf = (st: StationState) =>
+    st === 'done' ? symbols.done : st === 'failed' ? symbols.failed : st === 'running' || st === 'waiting on CI' ? frame : symbols.idle
+  const count = progress.stations.filter(s => isFinished(s.state)).length
+  const checkWords = {
+    pending: ['checks running', colours.waiting],
+    passing: ['checks passing', colours.done],
+    failing: ['checks failing', colours.failed],
+  } as const
+  const checks = progress.checks && checkWords[progress.checks]
   return (
     <Box flexDirection="column">
-      {ticket.isUnreachable && <Text>Couldn't reach GitHub. Showing the last copy.</Text>}
-      {ticket.offBranch !== undefined && <Text>{`Off its branch: on ${ticket.offBranch}.`}</Text>}
+      {ticket.isUnreachable && <Text color={colours.warning}>Couldn't reach GitHub. Showing the last copy.</Text>}
+      {ticket.offBranch !== undefined && <Text color={colours.warning}>{`Off its branch: on ${ticket.offBranch}.`}</Text>}
       <Text bold>{ticket.title}</Text>
-      {progress.isLabelMissing && <Text>No effort label, so only finished stations show.</Text>}
-      {progress.hasOrchestratorStopped && <Text>The orchestrator stopped.</Text>}
+      {progress.isLabelMissing && <Text color={colours.warning}>No effort label, so only finished stations show.</Text>}
+      {progress.hasOrchestratorStopped && <Text color={colours.stopped}>The orchestrator stopped.</Text>}
+      {ticket.level !== undefined && (
+        <>
+          <Text> </Text>
+          <Box>
+            <Text>{`${ticket.level}  `}</Text>
+            {progress.stations.map(s =>
+              isFinished(s.state) ? (
+                <Text key={s.name} color={colourOf[s.state]}>█</Text>
+              ) : s.state === 'running' ? (
+                <Text key={s.name} color={colours.running}>░</Text>
+              ) : (
+                <Text key={s.name} dimColor>░</Text>
+              ),
+            )}
+            <Text>{'  '}</Text>
+            <Text>{`${count} of ${progress.stations.length}`}</Text>
+          </Box>
+        </>
+      )}
+      {progress.stations.length > 0 && <Text> </Text>}
       {progress.stations.map(s => (
-        <Text key={s.name} dimColor={s.state === 'not started'}>{`${s.name}  ${s.state}`}</Text>
+        <Text key={s.name} color={colourOf[s.state]} dimColor={s.state === 'not started'}>
+          {`${symbolOf(s.state)} ${s.name.padEnd(width)}  ${s.state}${s.since !== undefined ? `  ${formatElapsed(now - s.since)}` : ''}`}
+        </Text>
       ))}
-      {progress.prUrl !== undefined && <Link href={progress.prUrl}>PR</Link>}
+      {progress.prUrl !== undefined && (
+        <>
+          <Text> </Text>
+          <Box>
+            <Link href={progress.prUrl}>PR</Link>
+            {checks && <Text color={checks[1]}>{checks[0]}</Text>}
+          </Box>
+        </>
+      )}
+      {progress.newestSubject !== undefined && (
+        <>
+          <Text> </Text>
+          <Text dimColor>{progress.newestSubject}</Text>
+        </>
+      )}
     </Box>
   )
 }
@@ -443,6 +512,9 @@ type Pane = {
   timer?: { cancel: () => void }
   /** The last good reads for the shown ticket; a failed read keeps the one before. */
   subjects?: readonly string[]
+  newestCommitAt?: number
+  /** Redraws the pane every second so timers and the spinner move between reads. */
+  ticker?: { cancel: () => void }
   pr?: TicketPr
   run?: SessionRun
   /** The orchestrator's background task id, while `run` is a live orchestrator. */
@@ -455,7 +527,7 @@ type Pane = {
 
 function progressOf(pane: Pane): Progress {
   const { number, level } = pane.shown!
-  return readProgress({ number, level, subjects: pane.subjects ?? [], pr: pane.pr, run: pane.run })
+  return readProgress({ number, level, subjects: pane.subjects ?? [], newestCommitAt: pane.newestCommitAt, pr: pane.pr, run: pane.run })
 }
 
 /** How many of the shown ticket's commits and notes name `station`. */
@@ -467,7 +539,7 @@ function marks(pane: Pane, station: string): number {
 }
 
 function forget(pane: Pane): void {
-  pane.subjects = pane.pr = pane.run = pane.taskId = pane.marksAtStart = pane.view = undefined
+  pane.subjects = pane.newestCommitAt = pane.pr = pane.run = pane.taskId = pane.marksAtStart = pane.view = undefined
 }
 
 const BRANCH_CHECK_MS = 5000
@@ -496,11 +568,15 @@ async function readIssue(
   }
 }
 
-async function readSubjects($: Engine): Promise<string[] | undefined> {
+/** Each commit's subject, newest first, and the newest one's committer time in milliseconds. */
+async function readSubjects($: Engine): Promise<{ subjects: string[]; newestAt?: number } | undefined> {
   // shortcut: the base is always `main`; read the PR's baseRefName if tickets branch off anything else.
-  const ran = await $.process.run(['git', 'log', '--format=%s', 'main..HEAD']).catch(() => undefined)
+  const ran = await $.process.run(['git', 'log', '--format=%ct %s', 'main..HEAD']).catch(() => undefined)
   if (ran?.exitCode !== 0) return undefined
-  return ran.stdout.split('\n').filter(s => s.trim())
+  const lines = ran.stdout.split('\n').filter(s => s.trim())
+  const subjects = lines.map(l => l.replace(/^\d+ /, ''))
+  const seconds = Number(/^(\d+) /.exec(lines[0] ?? '')?.[1])
+  return { subjects, newestAt: Number.isFinite(seconds) ? seconds * 1000 : undefined }
 }
 
 type Check = { status?: string; conclusion?: string; state?: string }
@@ -541,8 +617,8 @@ async function readPr($: Engine): Promise<TicketPr | undefined> {
  */
 async function readTicketProgress($: Engine, pane: Pane, branch: string | undefined): Promise<void> {
   const isOwnBranch = findTicket(undefined, branch) === pane.shown!.number
-  const [subjects, pr] = await Promise.all([isOwnBranch ? readSubjects($) : undefined, isOwnBranch ? readPr($) : undefined])
-  if (subjects) pane.subjects = subjects
+  const [log, pr] = await Promise.all([isOwnBranch ? readSubjects($) : undefined, isOwnBranch ? readPr($) : undefined])
+  if (log) [pane.subjects, pane.newestCommitAt] = [log.subjects, log.newestAt]
   if (pr) pane.pr = pr
   if (pane.run?.kind === 'by-hand' && marks(pane, pane.run.station) > (pane.marksAtStart ?? 0)) pane.run = undefined
 }
@@ -605,6 +681,7 @@ async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand
 
   const opened = await show($, pane)
   pane.timer ??= $.clock.every(BRANCH_CHECK_MS, () => void followBranch($, pane).catch(() => undefined))
+  pane.ticker ??= $.clock.every(1000, () => void Promise.resolve($.ui.invalidate('ui.render')).catch(() => undefined))
   if (!opened.isPlaced) return toast($, { kind: 'not-placed', reason: opened.reason ?? 'not placed', byCommand })
   return isRead ? `Ticket pane shows #${n}.` : `Couldn't reach GitHub for #${n}. The pane keeps #${pane.shown.number}.`
 }
@@ -612,12 +689,15 @@ async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand
 function stop(pane: Pane): void {
   pane.timer?.cancel()
   pane.timer = undefined
+  pane.ticker?.cancel()
+  pane.ticker = undefined
   pane.shown = undefined
   forget(pane)
 }
 
 /** The pane's body: the view the person flipped to, else progress once started, with the flip button below. */
-function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane): RenderElement {
+async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane): Promise<RenderElement> {
+  const now = await $.clock.now()
   const elements = $.ui.resolve(e)
   const { Box, Button } = elements
   const progress = progressOf(pane)
@@ -629,7 +709,7 @@ function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane):
   }
   return (
     <Box flexDirection="column">
-      {view === 'progress' ? ProgressView(elements, pane.shown!, progress) : TicketView(elements, pane.shown!)}
+      {view === 'progress' ? ProgressView(elements, pane.shown!, progress, now) : TicketView(elements, pane.shown!)}
       <Button key={label} hotkey={FLIP_KEY} onPress={flip}>
         {label}
       </Button>
@@ -717,7 +797,7 @@ export const register: Register = on => {
       const ref = /^ARGUMENTS:(.*)$/m.exec(e.text)?.[1]
       await trigger($, pane, ref, false).catch(() => undefined)
       if (isStation(name) && pane.shown && findTicket(ref, undefined) === pane.shown.number) {
-        pane.run = { kind: 'by-hand', station: name }
+        pane.run = { kind: 'by-hand', station: name, startedAt: await $.clock.now() }
         pane.marksAtStart = marks(pane, name)
         pane.taskId = undefined
       }
@@ -730,7 +810,7 @@ export const register: Register = on => {
     const n = /orchestrator\.py["']?\s+run\s+["']?(\d+)/.exec(String(e.command ?? ''))?.[1]
     const taskId = out?.result?.backgroundTaskId
     if (e.tool === 'Bash' && e.run_in_background && taskId && pane.shown && Number(n) === pane.shown.number) {
-      pane.run = { kind: 'orchestrator', isAlive: true }
+      pane.run = { kind: 'orchestrator', isAlive: true, startedAt: await $.clock.now() }
       pane.taskId = String(taskId)
     }
     return out
