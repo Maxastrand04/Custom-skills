@@ -5,10 +5,25 @@ the orchestrator needs lives here, a test command for another kind of project
 included. Never add one to a repo's .claude/settings.json for it. See ADR-0018.
 """
 
-# Folders a station reads beside the project, passed as `--add-dir`, `~` as
-# written. Installed skills sit outside it, and a skill reads its siblings'
-# files through them. No path-scoped Read rule matches there, so a folder it is.
-ADDED_DIRS = ("~/.claude/skills",)
+import os
+
+
+def added_dirs(skills="~/.claude/skills"):
+    """Folders a station reads beside the project, passed as `--add-dir`.
+
+    Installed skills sit outside the project, and a skill reads its siblings'
+    files through them. A read is checked where a symlink leads, so each linked
+    skill's real folder is added beside `skills`; no path-scoped Read rule
+    matches there, and bare `Read` would open the whole machine. A missing
+    `skills` folder adds nothing more.
+    """
+    folder = os.path.expanduser(skills)
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    links = (os.path.join(folder, n) for n in names)
+    return (skills, *(os.path.realpath(p) for p in links if os.path.islink(p)))
+
+
+ADDED_DIRS = added_dirs()
 
 ALLOWED_TOOLS = (
     # Skills and pr-ticket's fresh subagent.
