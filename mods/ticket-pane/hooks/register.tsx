@@ -273,6 +273,80 @@ function legsOf(number: number, subjects: readonly string[]): (string | undefine
   })
 }
 
+/** One checkbox in the ticket PR's decisions comment, per ADR-0019. */
+export type Decision = {
+  /** The summary of the fold it sits in, trimmed: the station that decided it. */
+  station: string
+  /** The line after its box, trimmed, Markdown as is: `Was: ... Now: ...` for an override. */
+  text: string
+  /** True for `[x]` or `[X]`, false for `[ ]`. */
+  isTicked: boolean
+}
+
+/**
+ * The decisions reader: every checkbox in one decisions comment's body.
+ *
+ * A checkbox is a line reading `- [ ] <text>`, `- [x] <text>` or `- [X] <text>`,
+ * `*` in place of `-` too, inside a `<details><summary><station></summary>`
+ * fold. Plain bullets, lines outside a fold, and a box with no text after it
+ * are not checkboxes. The caller picks the comment: this reads any body as
+ * given, so an older `## <station> decisions` comment never reaches it.
+ *
+ * Pure: it reads nothing and raises nothing.
+ *
+ * @param body the comment's body, Markdown, as GitHub gives it
+ * @returns its checkboxes in the order they appear, ticked or not; empty when
+ *   it has none
+ */
+export function readDecisions(body: string): Decision[] {
+  return scanDecisions(body).map(({ station, text, isTicked }) => ({ station, text, isTicked }))
+}
+
+/** `readDecisions`' checkboxes, each with the index of the character inside its `[ ]`. */
+function scanDecisions(body: string): (Decision & { at: number })[] {
+  const found: (Decision & { at: number })[] = []
+  let station: string | undefined
+  let offset = 0
+  for (const raw of body.split('\n')) {
+    const line = raw.replace(/\r$/, '')
+    const opened = /<details>\s*<summary>(.*?)<\/summary>/.exec(line)
+    if (opened) station = opened[1].trim()
+    const box = station !== undefined && !opened ? /^(\s*[-*] \[)([ xX])\] +(\S.*?)\s*$/.exec(line) : null
+    if (box) found.push({ station: station!, text: box[3], isTicked: box[2] !== ' ', at: offset + box[1].length })
+    if (line.includes('</details>')) station = undefined
+    offset += raw.length + 1
+  }
+  return found
+}
+
+/**
+ * The decisions writer: a decisions comment's body with one checkbox set.
+ *
+ * It finds the first checkbox `readDecisions` would read from `body` whose
+ * `station` and `text` equal `decision`'s, whatever its tick, and sets its
+ * box to `[x]` when `isTicked`, else `[ ]`. Every other character of `body`,
+ * other boxes and line endings included, stays as it was. A box already in
+ * that state still counts as found.
+ *
+ * Pure: it reads nothing and raises nothing.
+ *
+ * @param body the comment's body as GitHub gives it, read fresh just before
+ *   the write so ticks and lines added since the pane's last read survive
+ * @param decision the checkbox to set; only its `station` and `text` count
+ * @param isTicked the state to set it to
+ * @returns the new body, or undefined when no checkbox in `body` matches,
+ *   such as when a station has since rewritten that line
+ */
+export function tickDecision(body: string, decision: Decision, isTicked: boolean): string | undefined {
+  const hit = scanDecisions(body).find(d => d.station === decision.station && d.text === decision.text)
+  return hit && body.slice(0, hit.at) + boxMark(isTicked) + body.slice(hit.at + 1)
+}
+
+/** The character inside a checkbox's `[ ]`: `x` when ticked, else a space. */
+function boxMark(isTicked: boolean): string {
+  return isTicked ? 'x' : ' '
+}
+
 /** The ticket the pane shows, and the two notes that can sit above it. */
 export type ShownTicket = {
   /** The issue number, always above 0. */
@@ -473,6 +547,61 @@ export function ProgressView(
   )
 }
 
+/**
+ * The decisions checklist: the decisions comment's checkboxes as buttons,
+ * drawn with the surface's own elements. The pane draws it below
+ * `ProgressView` and above the flip button, in the progress view only.
+ *
+ * Top to bottom:
+ * 1. One empty row.
+ * 2. A `Text` reading `Decisions  <n> of <total> ticked`, `total` counting
+ *    `decisions` and `n` those ticked.
+ * 3. One `Button` per decision, the unticked ones first, then the ticked
+ *    ones, each group in `decisions` order. Its label reads
+ *    `[ ] <station>: <text>`, or `[x] ...` when ticked, and is also its `key`.
+ *    The first nine carry hotkeys `1` to `9` in that order, so a tick that
+ *    moves a decision to the ticked group moves the hotkeys of those after it.
+ *    Pressing one calls `onPress` with that decision as given.
+ *
+ * It draws the same on every surface, reads nothing and raises nothing.
+ *
+ * @param elements the surface's elements, as `$.ui.resolve(e)` returns them
+ * @param decisions the checkboxes `readDecisions` gave, in comment order
+ * @param onPress what a press does; the view itself changes no state
+ * @returns the checklist, or undefined when `decisions` is empty, so no
+ *   header shows
+ */
+export function DecisionsView(
+  elements: Elements[RenderSurface],
+  decisions: readonly Decision[],
+  onPress: (decision: Decision) => void,
+): RenderElement | undefined {
+  if (decisions.length === 0) return undefined
+  const { Box, Text, Button } = elements
+  const ticked = decisions.filter(d => d.isTicked)
+  const ordered = [...decisions.filter(d => !d.isTicked), ...ticked]
+  return (
+    <Box flexDirection="column">
+      <Text> </Text>
+      <Text>{`Decisions  ${ticked.length} of ${decisions.length} ticked`}</Text>
+      {ordered.map((d, i) => {
+        const label = `[${boxMark(d.isTicked)}] ${d.station}: ${d.text}`
+        return (
+          <Button key={label} hotkey={i < HOTKEY_COUNT ? String(i + 1) : undefined} onPress={() => onPress(d)}>
+            {label}
+          </Button>
+        )
+      })}
+    </Box>
+  )
+}
+
+/** How many checklist buttons carry a digit hotkey, `1` up to this. */
+const HOTKEY_COUNT = 9
+
+/** The toast for a tick or untick that didn't land on GitHub, shown with `$.ui.toast`. */
+export const TICK_FAILED_TOAST = "Couldn't save that to GitHub. The box is as it was."
+
 /** The key that flips the pane between the ticket view and the progress view. */
 export const FLIP_KEY = 'v'
 
@@ -528,6 +657,10 @@ type Pane = {
   marksAtStart?: number
   /** The view the person flipped to; undefined follows `hasStarted`. */
   view?: 'ticket' | 'progress'
+  /** The last good read of the decisions comment: its id and checkboxes. */
+  decisions?: { id: number; list: Decision[] }
+  /** The last queued checkbox save, retained across ticket changes until it finishes. */
+  decisionWrite?: Promise<void>
 }
 
 function progressOf(pane: Pane): Progress {
@@ -544,7 +677,7 @@ function marks(pane: Pane, station: string): number {
 }
 
 function forget(pane: Pane): void {
-  pane.subjects = pane.newestCommitAt = pane.pr = pane.run = pane.taskId = pane.marksAtStart = pane.view = undefined
+  pane.subjects = pane.newestCommitAt = pane.pr = pane.run = pane.taskId = pane.marksAtStart = pane.view = pane.decisions = undefined
 }
 
 const BRANCH_CHECK_MS = 5000
@@ -600,18 +733,27 @@ function checksOf(rollup: Check[]): TicketPr['checks'] {
   return rollup.some(isFailed) ? 'failing' : 'passing'
 }
 
-/** The ticket PR, undefined when `gh` fails, which is also how it answers when there is none. */
-async function readPr($: Engine): Promise<TicketPr | undefined> {
+/** The first line of the ticket PR's decisions comment, per ADR-0019. */
+const DECISIONS_HEADING = '## Decisions'
+
+/**
+ * The ticket PR and its decisions comment, undefined when `gh` fails, which is also how it answers when there is none.
+ * `decisions` is undefined when the PR has no decisions comment.
+ */
+async function readPr($: Engine): Promise<{ pr: TicketPr; decisions: Pane['decisions'] } | undefined> {
   const ran = await $.process
     .run(['gh', 'pr', 'view', '--json', 'url,statusCheckRollup,comments'])
     .catch(() => undefined)
   if (ran?.exitCode !== 0) return undefined
   try {
     const { url, statusCheckRollup, comments } = JSON.parse(ran.stdout)
+    const all: { body?: string; url?: string }[] = comments ?? []
+    const heads = all.map(c => String(c?.body ?? '').split('\n')[0].trim())
+    const at = heads.indexOf(DECISIONS_HEADING)
+    const id = at < 0 ? undefined : Number(/#issuecomment-(\d+)/.exec(String(all[at].url))?.[1])
     return {
-      url: String(url),
-      checks: checksOf(statusCheckRollup ?? []),
-      commentHeads: (comments ?? []).map((c: { body?: string }) => String(c?.body ?? '').split('\n')[0].trim()),
+      pr: { url: String(url), checks: checksOf(statusCheckRollup ?? []), commentHeads: heads },
+      decisions: id ? { id, list: readDecisions(String(all[at].body)) } : undefined,
     }
   } catch {
     return undefined
@@ -626,7 +768,7 @@ async function readTicketProgress($: Engine, pane: Pane, branch: string | undefi
   const isOwnBranch = findTicket(undefined, branch) === pane.shown!.number
   const [log, pr] = await Promise.all([isOwnBranch ? readSubjects($) : undefined, isOwnBranch ? readPr($) : undefined])
   if (log) [pane.subjects, pane.newestCommitAt] = [log.subjects, log.newestAt]
-  if (pr) pane.pr = pr
+  if (pr) [pane.pr, pane.decisions] = [pr.pr, pr.decisions]
   if (pane.run?.kind === 'by-hand' && marks(pane, pane.run.station) > (pane.marksAtStart ?? 0)) pane.run = undefined
 }
 
@@ -706,6 +848,38 @@ function stop(pane: Pane): void {
   forget(pane)
 }
 
+/** The comment body in a `gh api` comment answer, empty when it has none. Throws on output that isn't JSON. */
+function commentBody(stdout: string): string {
+  return String(JSON.parse(stdout).body ?? '')
+}
+
+/** Queues a checkbox save after earlier presses finish, keeping the comment id from this press. */
+function tickOnGitHub($: Engine, pane: Pane, decision: Decision): Promise<void> {
+  const id = pane.decisions?.id
+  const write = () => writeDecision($, pane, id, decision)
+  pane.decisionWrite = (pane.decisionWrite ?? Promise.resolve()).then(write, write)
+  return pane.decisionWrite
+}
+
+/** Flips one checkbox on GitHub: fresh read, set, write, then shows what GitHub saved. A failure toasts and changes nothing shown. */
+async function writeDecision($: Engine, pane: Pane, id: number | undefined, decision: Decision): Promise<void> {
+  const fail = () => void $.ui.toast(TICK_FAILED_TOAST)
+  if (id === undefined) return fail()
+  const path = `repos/{owner}/{repo}/issues/comments/${id}`
+  try {
+    const read = await $.process.run(['gh', 'api', path])
+    if (read.exitCode !== 0) return fail()
+    const next = tickDecision(commentBody(read.stdout), decision, !decision.isTicked)
+    if (next === undefined) return fail()
+    const wrote = await $.process.run(['gh', 'api', '-X', 'PATCH', path, '-f', `body=${next}`])
+    if (wrote.exitCode !== 0) return fail()
+    pane.decisions = { id, list: readDecisions(commentBody(wrote.stdout)) }
+    await invalidate($)
+  } catch {
+    fail()
+  }
+}
+
 /** The pane's body: the view the person flipped to, else progress once started, with the flip button below. */
 async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane): Promise<RenderElement> {
   const now = await $.clock.now()
@@ -721,6 +895,7 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
   return (
     <Box flexDirection="column">
       {view === 'progress' ? ProgressView(elements, pane.shown!, progress, now) : TicketView(elements, pane.shown!)}
+      {view === 'progress' && DecisionsView(elements, pane.decisions?.list ?? [], d => void tickOnGitHub($, pane, d))}
       <Button key={label} hotkey={FLIP_KEY} onPress={flip}>
         {label}
       </Button>
@@ -772,6 +947,25 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
  * labelled `Show progress` or `Show ticket`, that flips to the other view
  * at any time, started or not; after a flip the pane stays where the person
  * put it until the shown ticket changes.
+ *
+ * Decisions. From the same `gh pr view` read, which also asks for each
+ * comment's `url`, it takes the oldest comment whose first line is exactly
+ * `## Decisions` and reads its body with `readDecisions`; the comment's id is
+ * the number after `#issuecomment-` in its `url`. A read with no such comment
+ * clears the decisions; a read that fails, or none because the pane is off the
+ * ticket's branch, keeps the last ones. The progress view draws
+ * `DecisionsView` with them below `ProgressView` and above the flip button;
+ * the ticket view never does. Each press waits for earlier checkbox saves to
+ * finish, keeping the comment id from the press, then:
+ * 1. Reads that comment fresh with `gh api repos/{owner}/{repo}/issues/comments/<id>`.
+ * 2. Sets it with `tickDecision(<fresh body>, decision, !decision.isTicked)`.
+ * 3. Writes the result with
+ *    `gh api -X PATCH repos/{owner}/{repo}/issues/comments/<id> -f body=<new body>`.
+ * 4. Reads GitHub's answer, the saved comment, with `readDecisions`, makes
+ *    that the shown decisions and redraws.
+ * A failed read, an undefined from `tickDecision`, or a failed write toasts
+ * TICK_FAILED_TOAST and changes nothing shown. Writing works off the
+ * ticket's branch too, since it needs only the id from the last read.
  *
  * The session's run, for the shown ticket only:
  * - A Bash call whose command runs `orchestrator.py run <n>` with
