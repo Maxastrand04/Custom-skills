@@ -304,7 +304,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
     that station at `resume.step` on `resume.model` with every answer in its
     prompt, and carries on with the rest of the route as normal.
 
-    The run posts nothing on GitHub itself and reads no decision note. It
+    The run posts nothing on GitHub itself and reads no decisions comment. It
     writes no state file. Never raises for a station's failure; a crash, a
     missing result block or a spent cap is a failed validation. A failed
     `gh` call while measuring a branch that doesn't exist yet ends it as "stop".
