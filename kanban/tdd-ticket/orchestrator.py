@@ -13,6 +13,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from lib import github, harness, session
 from lib.harness import HarnessHalt
@@ -79,10 +80,25 @@ def _is_test_path(path):
                for pat in ("test_*", "*_test.*", "*.test.*", "*.spec.*"))
 
 
+class _Runner(NamedTuple):
+    """The harness and model a station runs on."""
+
+    harness: str
+    model: str
+
+
 def _halt(station, runner, point, step="", evidence="", options=""):
-    """A halted Outcome. `runner` is the (harness, model) a restart runs on."""
+    """A halted Outcome. `runner` is the _Runner a restart runs on."""
     return Outcome(status="halt", station=station, step=step, point=point,
-                   evidence=evidence, options=options, harness=runner[0], model=runner[1])
+                   evidence=evidence, options=options, harness=runner.harness, model=runner.model)
+
+
+def _restart_block(name, limits, settings):
+    """The limits block of a restart's harness `name`: its entry in `limits`
+    when the route names it, else its block in the `settings` file, or {}."""
+    if name in limits:
+        return limits[name]
+    return json.loads(settings.read_text())["harnesses"].get(name, {})
 
 
 def _block_halt(station, runner, block):
@@ -343,9 +359,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
         return Outcome(status="stop", point=str(error))
     limits = dict(config.limits)
     if resume:
-        # The restart's harness may be one the route no longer names, so read its block here.
-        if resume.harness not in limits:
-            limits[resume.harness] = json.loads(settings.read_text())["harnesses"].get(resume.harness, {})
+        limits[resume.harness] = _restart_block(resume.harness, limits, settings)
         try:
             installed = harness.get(resume.harness, limits[resume.harness]).installed()
         except KeyError:
@@ -368,12 +382,12 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     for index in range(first, len(route)):
         station = route[index]
         setting = config.stations[station]
-        runner = (setting.harness, setting.model)
+        runner = _Runner(setting.harness, setting.model)
         resumed = resume is not None and index == first
         step = resume.step if resumed else ""
         answers = resume.answers if resumed else ()
         if resumed:
-            runner = (resume.harness, resume.model)
+            runner = _Runner(resume.harness, resume.model)
         attempt = 0
         while True:
             attempt += 1
@@ -381,10 +395,9 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                 before = github.fetch_head(branch)
             except RuntimeError as error:
                 return Outcome(status="stop", point=str(error))
-            name, model = runner
             try:
-                result = harness.get(name, limits[name]).run(
-                    model, session.prompt(station, issue, branch, step, answers))
+                result = harness.get(runner.harness, limits[runner.harness]).run(
+                    runner.model, session.prompt(station, issue, branch, step, answers))
             except HarnessHalt as halt:
                 block = session.parse_block(halt.result)
                 return _halt(station, runner, halt.point,
@@ -411,7 +424,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                 break
             if attempt == 1:
                 step = block["Step"] if block else ""
-                runner = (setting.rerun_harness, setting.rerun_model)
+                runner = _Runner(setting.rerun_harness, setting.rerun_model)
                 continue
             return _halt(station, runner, f"{station} failed validation twice",
                          step=block["Step"] if block else "", evidence="; ".join(verdict.failures))

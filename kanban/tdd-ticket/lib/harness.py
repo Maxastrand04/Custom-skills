@@ -58,6 +58,6 @@ def get(name: str, limits: dict) -> Harness:
     the key when `limits` lacks one the harness needs or holds a value it
     can't use.
     """
-    from lib.claude import Claude  # here, since claude imports HarnessHalt from this module
+    from lib.claude import Claude
 
     return {Claude.name: Claude}[name](limits)

@@ -15,6 +15,9 @@ import subprocess
 from lib import permissions
 from lib.harness import HarnessHalt
 
+# The API error status `claude -p` reports for a model it rejects.
+_MODEL_NOT_FOUND = 404
+
 # Quoted and escaped text is matched first, so only a bare separator is captured.
 _SHELL = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(&&|\|\||[;|\n]|(?<![<>])&(?![>&]))""")
 
@@ -41,6 +44,11 @@ def _under(path, folder):
     return os.path.commonpath([path, folder]) == folder
 
 
+def _folder(body):
+    """The folder a path rule's body covers: `./**` is the project, `//tmp/**` the absolute `/tmp`."""
+    return body.removesuffix("/**").replace("//", "/", 1)
+
+
 def _listed(tool, tool_input):
     """True when a rule on the allow or deny list covers this request."""
     bodies = []
@@ -55,9 +63,7 @@ def _listed(tool, tool_input):
         return all(any(_covers(body, command) for body in bodies)
                    for command in _commands(tool_input.get("command", "")))
     path = tool_input.get("file_path")
-    # Path rules are `./**` for the project and `//tmp/**` for an absolute folder.
-    return bool(path) and any(_under(path, body.removesuffix("/**").replace("//", "/", 1))
-                              for body in bodies)
+    return bool(path) and any(_under(path, _folder(body)) for body in bodies)
 
 
 def _asked(denial):
@@ -122,7 +128,7 @@ class Claude:
             result = reply.get("result") or ""
         except (OSError, ValueError, AttributeError):
             return ""
-        if reply.get("is_error") and reply.get("api_error_status") == 404:
+        if reply.get("is_error") and reply.get("api_error_status") == _MODEL_NOT_FOUND:
             raise HarnessHalt(f"Claude rejected the model {model}", " ".join(result.split()))
         unlisted = [_asked(denial) for denial in reply.get("permission_denials") or []
                     if not _listed(denial.get("tool_name", ""), denial.get("tool_input") or {})]
