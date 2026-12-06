@@ -1,12 +1,10 @@
 # Station prompt
 
-The prompt the orchestrator, `orchestrator.py`, sends to each station's headless session: everything between the lines with its placeholders filled, then the line `Option: orchestrated`, then the resume block below when it restarts or retries a station. Never append the station's `SKILL.md`.
+The prompt the orchestrator, `orchestrator.py`, sends to each station's headless session: everything between the lines with its placeholders filled, opening with the station's slash command, then the line `Option: orchestrated`, then the resume block below when it restarts or retries a station. Never append the station's `SKILL.md`.
 
 ---
 
-Invoke the `<station>` skill through the Skill tool for ticket #<N> on branch `<branch>`, in the project at `<project root>`. Use its installed name, including its plugin prefix when present. Follow the skill with the changes listed here and any Option or Resume block in this prompt. Resolve the skill's relative paths from the skill directory supplied by the tool, never from the project.
-
-If the skill is unavailable, return a halt block with Point `skill unavailable`. Never read its `SKILL.md` as a fallback.
+/<station> #<N> on branch `<branch>`, in the project at `<project root>`. Follow the skill with the changes listed here and any Option or Resume block in this prompt. Resolve the skill's relative paths from the skill directory, never from the project.
 
 A user started an orchestrator session, and you report to it. The user is not reading this conversation.
 

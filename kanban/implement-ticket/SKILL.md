@@ -1,6 +1,7 @@
 ---
 name: implement-ticket
-description: Use when filling in a red branch until its acceptance tests pass, or when tdd-ticket starts its implementation leg.
+description: Fills in the stub bodies on a red branch until the acceptance file passes, then commits.
+disable-model-invocation: true
 ---
 
 # implement-ticket
