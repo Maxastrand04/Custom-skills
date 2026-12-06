@@ -1322,6 +1322,12 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "")[0], 2)
 
+    def test_blank_acceptance_returns_2(self):
+        """A whitespace-only `--acceptance` command returns 2 and starts nothing."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--acceptance", "   ")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
     def test_minor_with_acceptance_returns_2_and_starts_nothing(self):
         """A minor run given `--acceptance` returns 2 and starts no station."""
         self.w.branch()

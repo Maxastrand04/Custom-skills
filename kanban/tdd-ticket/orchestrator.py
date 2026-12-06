@@ -163,7 +163,8 @@ def _run_command(args):
             i += 2
         else:
             return _usage()
-    if ((level == "minor" and acceptance is not None) or (level in ("medium", "major") and not acceptance)
+    if ((level == "minor" and acceptance is not None)
+            or (level in ("medium", "major") and not (acceptance and acceptance.strip()))
             or (answers and resume_args is None)
             or (resume_args and (resume_args[0] not in [station for station, _ in _ROUTES.get(level, [])]
                                  or resume_args[2] not in _RETRY_MODEL))):
@@ -530,7 +531,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
     failures.extend(f"no commit for {leg!r}" for leg in sorted(required - legs))
 
     no_checks = False
-    if acceptance and station in _ACCEPTANCE_STATIONS:
+    if acceptance and acceptance.strip() and station in _ACCEPTANCE_STATIONS:
         failures.extend(_acceptance_failures(branch, acceptance))
     else:
         ci_failures, no_checks = _ci_check(branch)
@@ -584,7 +585,7 @@ def main(argv: list[str]) -> int:
 
     Bad arguments, including `--answer` without `--resume`, a `--resume`
     station not on the level's route, a `--resume` model other than sonnet
-    or opus, a missing or empty `--acceptance` on medium or major, an
+    or opus, a missing or blank `--acceptance` on medium or major, an
     `--acceptance` on minor and a repeated `--acceptance`, print usage and
     return 2.
     """
