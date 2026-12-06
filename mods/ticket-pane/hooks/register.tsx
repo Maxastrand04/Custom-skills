@@ -397,20 +397,17 @@ export function ProgressView(
 ): RenderElement {
   const { Box, Text, Link } = elements
   const { colours, symbols } = SETTINGS
-  const colourOf: Record<StationState, string | undefined> = {
-    done: colours.done,
-    running: colours.running,
-    'waiting on CI': colours.waiting,
-    failed: colours.failed,
-    next: colours.next,
-    'not started': undefined,
-  }
-  const isFinished = (st: StationState) => st === 'done' || st === 'waiting on CI' || st === 'failed'
-  const width = Math.max(0, ...progress.stations.map(s => s.name.length))
   const frame = symbols.spinner[Math.floor(now / 1000) % symbols.spinner.length]
-  const symbolOf = (st: StationState) =>
-    st === 'done' ? symbols.done : st === 'failed' ? symbols.failed : st === 'running' || st === 'waiting on CI' ? frame : symbols.idle
-  const count = progress.stations.filter(s => isFinished(s.state)).length
+  const looks: Record<StationState, { colour?: string; symbol: string; isFinished: boolean }> = {
+    done: { colour: colours.done, symbol: symbols.done, isFinished: true },
+    'waiting on CI': { colour: colours.waiting, symbol: frame, isFinished: true },
+    failed: { colour: colours.failed, symbol: symbols.failed, isFinished: true },
+    running: { colour: colours.running, symbol: frame, isFinished: false },
+    next: { colour: colours.next, symbol: symbols.idle, isFinished: false },
+    'not started': { symbol: symbols.idle, isFinished: false },
+  }
+  const width = Math.max(0, ...progress.stations.map(s => s.name.length))
+  const count = progress.stations.filter(s => looks[s.state].isFinished).length
   const checkWords = {
     pending: ['checks running', colours.waiting],
     passing: ['checks passing', colours.done],
@@ -430,10 +427,10 @@ export function ProgressView(
           <Box>
             <Text>{`${ticket.level}  `}</Text>
             {progress.stations.map(s =>
-              isFinished(s.state) ? (
-                <Text key={s.name} color={colourOf[s.state]}>█</Text>
+              looks[s.state].isFinished ? (
+                <Text key={s.name} color={looks[s.state].colour}>█</Text>
               ) : s.state === 'running' ? (
-                <Text key={s.name} color={colours.running}>░</Text>
+                <Text key={s.name} color={looks.running.colour}>░</Text>
               ) : (
                 <Text key={s.name} dimColor>░</Text>
               ),
@@ -445,8 +442,8 @@ export function ProgressView(
       )}
       {progress.stations.length > 0 && <Text> </Text>}
       {progress.stations.map(s => (
-        <Text key={s.name} color={colourOf[s.state]} dimColor={s.state === 'not started'}>
-          {`${symbolOf(s.state)} ${s.name.padEnd(width)}  ${s.state}${s.since !== undefined ? `  ${formatElapsed(now - s.since)}` : ''}`}
+        <Text key={s.name} color={looks[s.state].colour} dimColor={s.state === 'not started'}>
+          {`${looks[s.state].symbol} ${s.name.padEnd(width)}  ${s.state}${s.since !== undefined ? `  ${formatElapsed(now - s.since)}` : ''}`}
         </Text>
       ))}
       {progress.prUrl !== undefined && (
@@ -543,6 +540,8 @@ function forget(pane: Pane): void {
 }
 
 const BRANCH_CHECK_MS = 5000
+/** How often the open pane redraws, so timers count and spinners turn between reads. */
+const REDRAW_MS = 1000
 
 async function currentBranch($: Engine): Promise<string | undefined> {
   const ran = await $.process.run(['git', 'branch', '--show-current']).catch(() => undefined)
@@ -681,7 +680,7 @@ async function trigger($: Engine, pane: Pane, ref: string | undefined, byCommand
 
   const opened = await show($, pane)
   pane.timer ??= $.clock.every(BRANCH_CHECK_MS, () => void followBranch($, pane).catch(() => undefined))
-  pane.ticker ??= $.clock.every(1000, () => void Promise.resolve($.ui.invalidate('ui.render')).catch(() => undefined))
+  pane.ticker ??= $.clock.every(REDRAW_MS, () => void Promise.resolve($.ui.invalidate('ui.render')).catch(() => undefined))
   if (!opened.isPlaced) return toast($, { kind: 'not-placed', reason: opened.reason ?? 'not placed', byCommand })
   return isRead ? `Ticket pane shows #${n}.` : `Couldn't reach GitHub for #${n}. The pane keeps #${pane.shown.number}.`
 }
