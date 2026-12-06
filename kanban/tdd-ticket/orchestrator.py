@@ -285,7 +285,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
       (sonnet).
 
     Each station runs as one `claude -p` session on its model, with a spending
-    cap, invoking the station through the Skill tool with the line
+    cap, opening with the station's slash command and the line
     `Option: orchestrated`. After each station but pr-ticket, `validate`
     checks the branch. A station that fails validation reruns once, on opus,
     at the step its result block named. A second failure ends the run as a

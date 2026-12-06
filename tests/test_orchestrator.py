@@ -499,6 +499,28 @@ class RunRouteTests(unittest.TestCase):
         self.w.red_branch()
         self.assertEqual(orc.run(N, BRANCH, "major").report, REPORT)
 
+    def test_every_station_starts_with_its_slash_command(self):
+        """Every station's headless session opens with that station's slash command."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertTrue(all(c["argv"][-1].startswith(f"/{c['station']} ") for c in self.w.claude_calls()))
+
+    def test_minor_stations_start_with_their_slash_commands(self):
+        """Minor-route stations, pr-ticket included, open with their slash commands."""
+        self.w.branch()
+        orc.run(N, BRANCH, "minor")
+        self.assertTrue(all(c["argv"][-1].startswith(f"/{c['station']} ") for c in self.w.claude_calls()))
+
+    def test_every_station_prompt_passes_ticket_and_branch(self):
+        """Every station's prompt carries the ticket number and branch and skips the Skill tool."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            prompt = call["argv"][-1]
+            self.assertIn(f"#{N}", prompt)
+            self.assertIn(BRANCH, prompt)
+            self.assertNotIn("Skill tool", prompt)
+
     def test_every_station_runs_orchestrated(self):
         """Every station's session gets the line `Option: orchestrated`."""
         self.w.red_branch()
