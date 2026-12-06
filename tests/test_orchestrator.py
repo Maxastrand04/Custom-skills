@@ -138,7 +138,9 @@ argv = sys.argv[1:]
 stdin = ""
 if not sys.stdin.isatty() and select.select([sys.stdin], [], [], 0.2)[0]:
     stdin = sys.stdin.read()
-text = "\n".join(argv) + "\n" + stdin
+# `--add-dir` values are skill folders, so their names would read as the station.
+flags = [a for i, a in enumerate(argv) if i == 0 or argv[i - 1] != "--add-dir"]
+text = "\n".join(flags) + "\n" + stdin
 names = ["implement-ticket", "refactor-ticket", "unit-test-ticket",
          "execute-ticket", "review-diff", "pr-ticket"]
 found = {n: text.find(n) for n in names if n in text}
