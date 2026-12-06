@@ -14,17 +14,16 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from lib import github, session
-from lib.settings import SETTINGS_PATH
+from lib import github, harness, session
+from lib.harness import HarnessHalt
+from lib.settings import SETTINGS_PATH, SettingsError, load
 
-_GRILLED_ROUTE = [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
-                  ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")]
+_GRILLED_ROUTE = ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"]
 _ROUTES = {
     "medium": _GRILLED_ROUTE,
     "major": _GRILLED_ROUTE,
-    "minor": [("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")],
+    "minor": ["execute-ticket", "review-diff", "pr-ticket"],
 }
-_RETRY_MODEL = {"sonnet": "opus", "opus": "opus"}
 _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
           "       orchestrator.py run <issue> <branch> <level> "
           "[--resume <station> <step> <harness> <model>] [--answer <text>]...")
@@ -80,13 +79,14 @@ def _is_test_path(path):
                for pat in ("test_*", "*_test.*", "*.test.*", "*.spec.*"))
 
 
-def _halt(station, model, point, step="", evidence="", options=""):
+def _halt(station, runner, point, step="", evidence="", options=""):
+    """A halted Outcome. `runner` is the (harness, model) a restart runs on."""
     return Outcome(status="halt", station=station, step=step, point=point,
-                   evidence=evidence, options=options, model=model)
+                   evidence=evidence, options=options, harness=runner[0], model=runner[1])
 
 
-def _block_halt(station, model, block):
-    return _halt(station, model, block["Point"], block["Step"], block["Evidence"], block["Options"])
+def _block_halt(station, runner, block):
+    return _halt(station, runner, block["Point"], block["Step"], block["Evidence"], block["Options"])
 
 
 def _run_command(args):
@@ -99,9 +99,9 @@ def _run_command(args):
     resume_args, answers = None, []
     i = 3
     while i < len(args):
-        if args[i] == "--resume" and resume_args is None and i + 3 < len(args):
-            resume_args = args[i + 1:i + 4]
-            i += 4
+        if args[i] == "--resume" and resume_args is None and i + 4 < len(args):
+            resume_args = args[i + 1:i + 5]
+            i += 5
         elif args[i] == "--answer" and i + 1 < len(args):
             answers.append(args[i + 1])
             i += 2
@@ -111,18 +111,18 @@ def _run_command(args):
     if answers and resume_args is None:
         print(_USAGE, file=sys.stderr)
         return 2
-    if resume_args and (resume_args[0] not in [station for station, _ in _ROUTES.get(level, [])]
-                        or resume_args[2] not in _RETRY_MODEL):
+    if resume_args and (resume_args[0] not in _ROUTES.get(level, [])
+                        or not resume_args[2] or not resume_args[3]):
         print(_USAGE, file=sys.stderr)
         return 2
     resume = None
     if resume_args:
         resume = Resume(station=resume_args[0], step=resume_args[1], answers=tuple(answers),
-                        model=resume_args[2])
+                        harness=resume_args[2], model=resume_args[3])
     outcome = run(issue, branch, level, resume)
     rows = [("PR", outcome.pr_url), ("Station", outcome.station), ("Step", outcome.step),
             ("Point", outcome.point), ("Evidence", outcome.evidence),
-            ("Options", outcome.options), ("Model", outcome.model)]
+            ("Options", outcome.options), ("Harness", outcome.harness), ("Model", outcome.model)]
     print(f"{'Status':<10}{outcome.status}")
     for name, value in rows:
         if value:
@@ -336,6 +336,24 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     """
     if level not in _ROUTES:
         return Outcome(status="stop", point=f"Unknown level {level!r}. Use minor, medium or major.")
+    route = _ROUTES[level]
+    try:
+        config = load(level, route, settings)
+    except SettingsError as error:
+        return Outcome(status="stop", point=str(error))
+    limits = dict(config.limits)
+    if resume:
+        # The restart's harness may be one the route no longer names, so read its block here.
+        if resume.harness not in limits:
+            limits[resume.harness] = json.loads(settings.read_text())["harnesses"].get(resume.harness, {})
+        try:
+            installed = harness.get(resume.harness, limits[resume.harness]).installed()
+        except KeyError:
+            return Outcome(status="stop", point=f"Unknown harness {resume.harness!r}.")
+        except ValueError as error:
+            return Outcome(status="stop", point=f"{settings}: harness {resume.harness}: {error}")
+        if not installed:
+            return Outcome(status="stop", point=f"The harness {resume.harness} is not installed.")
     proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
         return Outcome(status="stop", point=f"git fetch failed: {github.first_line(proc.stderr)}")
@@ -346,15 +364,16 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                            point=f"origin/{branch} doesn't end in #{issue}'s architect red commit. "
                                  "Run /architect-ticket first.")
 
-    route = _ROUTES[level]
-    first = [station for station, _ in route].index(resume.station) if resume else 0
+    first = route.index(resume.station) if resume else 0
     for index in range(first, len(route)):
-        station, model = route[index]
+        station = route[index]
+        setting = config.stations[station]
+        runner = (setting.harness, setting.model)
         resumed = resume is not None and index == first
         step = resume.step if resumed else ""
         answers = resume.answers if resumed else ()
         if resumed:
-            model = resume.model
+            runner = (resume.harness, resume.model)
         attempt = 0
         while True:
             attempt += 1
@@ -362,14 +381,21 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                 before = github.fetch_head(branch)
             except RuntimeError as error:
                 return Outcome(status="stop", point=str(error))
-            result = session.run(model, session.prompt(station, issue, branch, step, answers))
+            name, model = runner
+            try:
+                result = harness.get(name, limits[name]).run(
+                    model, session.prompt(station, issue, branch, step, answers))
+            except HarnessHalt as halt:
+                block = session.parse_block(halt.result)
+                return _halt(station, runner, halt.point,
+                             step=block["Step"] if block else step, evidence=halt.evidence)
             block = session.parse_block(result)
 
             if station == "pr-ticket":
                 if block is None:
-                    return _halt(station, model, "pr-ticket left no result block")
+                    return _halt(station, runner, "pr-ticket left no result block")
                 if block["Result"] != "green":
-                    return _block_halt(station, model, block)
+                    return _block_halt(station, runner, block)
                 pr = github.open_pr(branch)
                 return Outcome(status="done", pr_url=pr["url"] if pr else "",
                                report=session.report_before_block(result))
@@ -378,16 +404,16 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
             if block and block["Result"] == "halt" and not verdict.failures:
                 if level == "minor" and station == "execute-ticket":
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
-                return _block_halt(station, model, block)
+                return _block_halt(station, runner, block)
             if verdict.no_checks:
-                return _halt(station, model, "the ticket PR's head commit has no CI checks")
+                return _halt(station, runner, "the ticket PR's head commit has no CI checks")
             if not verdict.failures:
                 break
             if attempt == 1:
                 step = block["Step"] if block else ""
-                model = _RETRY_MODEL[model]
+                runner = (setting.rerun_harness, setting.rerun_model)
                 continue
-            return _halt(station, model, f"{station} failed validation twice",
+            return _halt(station, runner, f"{station} failed validation twice",
                          step=block["Step"] if block else "", evidence="; ".join(verdict.failures))
     return Outcome(status="stop", point="the route ended without a pr-ticket report")
 

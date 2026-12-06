@@ -6,8 +6,11 @@ rerun model, and every harness's limits, come from the file. See ADR-0020.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, fields
 from pathlib import Path
+
+from lib import harness
 
 SETTINGS_PATH = Path(__file__).parent.parent / "settings.json"
 
@@ -74,4 +77,36 @@ def load(level: str, route: list[str], path: Path = SETTINGS_PATH) -> Settings:
     - a named harness has no block under `harnesses`, or its piece rejects
       the block's limits, naming the harness.
     """
-    raise NotImplementedError
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise SettingsError(f"can't read the settings file {path}: {error}") from error
+    routes, blocks = (_mapping(_mapping(data).get(key)) for key in ("routes", "harnesses"))
+    keys = [field.name for field in fields(StationSetting)]
+    stations, limits = {}, {}
+    for station in route:
+        where = f"{path}: {level} {station}"
+        entry = _mapping(routes.get(level)).get(station)
+        if not isinstance(entry, dict):
+            raise SettingsError(f"{where} has no entry")
+        for key in keys:
+            if not isinstance(entry.get(key), str) or not entry[key]:
+                raise SettingsError(f"{where} needs a non-empty string for {key}")
+        setting = stations[station] = StationSetting(**{key: entry[key] for key in keys})
+        for name in (setting.harness, setting.rerun_harness):
+            try:
+                piece = harness.get(name, blocks.get(name, {}))
+            except KeyError:
+                raise SettingsError(f"{where} names the unknown harness {name}") from None
+            except ValueError as error:
+                raise SettingsError(f"{path}: harness {name}: {error}") from None
+            if name not in blocks:
+                raise SettingsError(f"{path}: harness {name} has no block under harnesses")
+            if not piece.installed():
+                raise SettingsError(f"{where} names the harness {name}, which is not installed")
+            limits[name] = blocks[name]
+    return Settings(stations=stations, limits=limits)
+
+
+def _mapping(value):
+    return value if isinstance(value, dict) else {}

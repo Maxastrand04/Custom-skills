@@ -5,6 +5,68 @@ Its allow and deny lists and extra folders are in `lib/permissions.py`.
 
 from __future__ import annotations
 
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+
+from lib import permissions
+from lib.harness import HarnessHalt
+
+# Quoted and escaped text is matched first, so only a bare separator is captured.
+_SHELL = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(&&|\|\||[;|\n]|(?<![<>])&(?![>&]))""")
+
+
+def _commands(line):
+    """The simple commands a shell line chains together."""
+    parts, start = [], 0
+    for match in _SHELL.finditer(line):
+        if match.group(1):
+            parts.append(line[start:match.start()])
+            start = match.end()
+    parts.append(line[start:])
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _covers(body, command):
+    if body.endswith(":*"):
+        return command == body[:-2] or command.startswith(body[:-2] + " ")
+    return fnmatch.fnmatchcase(command, body)
+
+
+def _under(path, folder):
+    path, folder = os.path.realpath(path), os.path.realpath(folder)
+    return os.path.commonpath([path, folder]) == folder
+
+
+def _listed(tool, tool_input):
+    """True when a rule on the allow or deny list covers this request."""
+    bodies = []
+    for rule in permissions.ALLOWED_TOOLS + permissions.DISALLOWED_TOOLS:
+        name, bracket, body = rule.partition("(")
+        if name != tool:
+            continue
+        if not bracket:
+            return True
+        bodies.append(body[:-1])
+    if tool == "Bash":
+        return all(any(_covers(body, command) for body in bodies)
+                   for command in _commands(tool_input.get("command", "")))
+    path = tool_input.get("file_path")
+    # Path rules are `./**` for the project and `//tmp/**` for an absolute folder.
+    return bool(path) and any(_under(path, body.removesuffix("/**").replace("//", "/", 1))
+                              for body in bodies)
+
+
+def _asked(denial):
+    """One denied request as a line: the tool and what it was pointed at."""
+    given = denial.get("tool_input") or {}
+    target = next((given[key] for key in ("command", "file_path", "url") if given.get(key)), "")
+    tool = denial.get("tool_name", "")
+    return f"{tool}({' '.join(str(target).split())})" if target else tool
+
 
 class Claude:
     """Runs a station headless in Claude Code, under a spending cap.
@@ -20,11 +82,14 @@ class Claude:
     def __init__(self, limits: dict):
         """Raises ValueError naming `budget_usd` when it is missing, is not
         a number, or is not above zero."""
-        raise NotImplementedError
+        budget = limits.get("budget_usd") if isinstance(limits, dict) else None
+        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not budget > 0:
+            raise ValueError(f"budget_usd must be a number above zero, not {budget!r}")
+        self._budget = str(budget)
 
     def installed(self) -> bool:
         """True when `claude` is on PATH. Runs nothing."""
-        raise NotImplementedError
+        return shutil.which("claude") is not None
 
     def run(self, model: str, prompt: str) -> str:
         """One headless `claude -p` run of `prompt` on `model`, with the
@@ -45,4 +110,22 @@ class Claude:
           tool denied by a rule in `DISALLOWED_TOOLS`, such as `rm`, is not
           a halt, since those rules steer a station to the allowed form.
         """
-        raise NotImplementedError
+        try:
+            proc = subprocess.run(
+                ["claude", "-p", "--model", model, "--max-budget-usd", self._budget,
+                 *(arg for folder in permissions.ADDED_DIRS for arg in ("--add-dir", folder)),
+                 "--allowedTools", *permissions.ALLOWED_TOOLS,
+                 "--disallowedTools", *permissions.DISALLOWED_TOOLS,
+                 "--output-format", "json", "--", prompt],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            reply = json.loads(proc.stdout)
+            result = reply.get("result") or ""
+        except (OSError, ValueError, AttributeError):
+            return ""
+        if reply.get("is_error") and reply.get("api_error_status") == 404:
+            raise HarnessHalt(f"Claude rejected the model {model}", " ".join(result.split()))
+        unlisted = [_asked(denial) for denial in reply.get("permission_denials") or []
+                    if not _listed(denial.get("tool_name", ""), denial.get("tool_input") or {})]
+        if unlisted:
+            raise HarnessHalt(f"tool denied: {', '.join(dict.fromkeys(unlisted))}", result=result)
+        return result
