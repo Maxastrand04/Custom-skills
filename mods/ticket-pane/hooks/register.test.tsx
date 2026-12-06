@@ -1,25 +1,58 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { cantOpenToast, findTicket, FLIP_KEY, PANE_ID, readProgress, ROUTES } from './register'
+import { SETTINGS } from '../lib/settings'
+import { cantOpenToast, findTicket, FLIP_KEY, formatElapsed, PANE_ID, readProgress, ROUTES } from './register'
 import type { ProgressInput, StationState } from './register'
+
+const C = SETTINGS.colours
+const S = SETTINGS.symbols
 
 type Issue = { title: string; body: string; labels?: string[] }
 
 type Checks = 'pending' | 'passing' | 'failing'
 
+const NOW = 1_800_000_000_000
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+/** Answers `git log` for any `--format`/`--pretty` the pane asks, from commits newest first. */
+function gitLog(argv: readonly string[], commits: readonly { subject: string; at: number }[]): string {
+  const fmtArg = argv.find(a => a.startsWith('--format=') || a.startsWith('--pretty='))
+  const fmt = (fmtArg ?? '--format=%s').replace(/^--(format|pretty)=(tformat:|format:)?/, '')
+  const nArg = argv.find(a => /^-n?\d+$/.test(a) || a.startsWith('--max-count='))
+  const n = nArg ? Number(nArg.replace(/^(-n?|--max-count=)/, '')) : Infinity
+  return commits
+    .slice(0, n)
+    .map((c, i) =>
+      fmt
+        .replace(/%x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+        .replace(/%n/g, '\n')
+        .replace(/%[ca]t/g, String(Math.floor(c.at / 1000)))
+        .replace(/%[ca]I/g, new Date(c.at).toISOString())
+        .replace(/%H/g, String(i).padStart(40, 'a'))
+        .replace(/%h/g, String(i).padStart(7, 'a'))
+        .replace(/%s/g, c.subject),
+    )
+    .map(line => `${line}\n`)
+    .join('')
+}
+
 /**
- * The world beneath the Mod: a git branch, GitHub issues and one ticket PR the
- * test can change, with every pane open, close and toast recorded, and a Bash
- * tool that starts background tasks.
+ * The world beneath the Mod: a clock at NOW, a git branch, GitHub issues and
+ * one ticket PR the test can change, with every pane open, close and toast
+ * recorded, and a Bash tool that starts background tasks.
  */
 function world(on: On, start: { branch?: string; issues?: Record<number, Issue>; placed?: string } = {}) {
   const w = {
+    clock: mock.clock(on, { now: NOW }),
     branch: start.branch ?? '',
     issues: start.issues ?? {},
     isGitHubDown: false,
     // Commit subjects on the branch, newest first.
     subjects: [] as string[],
+    // When the newest of `subjects` was committed; the older ones share it.
+    newestAt: NOW - HOUR,
     // `rollup`, when set, is the raw statusCheckRollup, in place of the one check run `checks` makes.
     pr: undefined as undefined | { url: string; checks?: Checks; rollup?: object[]; comments: string[] },
     isPrDown: false,
@@ -58,7 +91,7 @@ function world(on: On, start: { branch?: string; issues?: Record<number, Issue>;
     },
   }))
   on('process.run', (_, e) => {
-    if (e.argv[0] === 'git' && e.argv.includes('log')) return ran(0, w.subjects.map(s => `${s}\n`).join(''))
+    if (e.argv[0] === 'git' && e.argv.includes('log')) return ran(0, gitLog(e.argv, w.subjects.map(subject => ({ subject, at: w.newestAt }))))
     if (e.argv[0] === 'git') return ran(0, w.branch ? `${w.branch}\n` : '')
     if (e.argv[0] === 'gh' && e.argv.includes('issue') && e.argv.includes('view')) {
       if (w.isGitHubDown) return ran(1, '')
@@ -156,15 +189,32 @@ async function mount($: any, surface: (typeof SURFACES)[number]) {
 
 /** Starts a session with the pane on ticket `n`, its branch checked out with an open PR, and the clock mocked. */
 async function open($: any, on: On, n = 5) {
-  const clock = mock.clock(on)
   const w = world(on, { branch: `${n}-add-search`, issues: ISSUES })
   w.pr = { url: PR_URL, comments: [] }
-  return { clock, w, ready: async () => (await start($), await skill($, 'tdd-ticket', String(n))) }
+  return { clock: w.clock, w, ready: async () => (await start($), await skill($, 'tdd-ticket', String(n))) }
+}
+
+/** Matches the station row for `name`, in `state` when given, whatever its symbol, padding or timer. */
+function rowOf(name: string, state?: string) {
+  return new RegExp(`^\\S ${name} ${state === undefined ? '' : ` +${state}( {2}|$)`}`)
+}
+
+/** The station row for `name`, failing the test when it isn't drawn. */
+async function row(ui: any, name: string) {
+  const found = await ui.find({ type: 'Text', text: rowOf(name) })
+  if (!found) throw new Error(`no row for ${name}`)
+  return found
+}
+
+/** The bar cell for `name`, by its place on the medium route; undefined when the bar isn't drawn. */
+async function cell(ui: any, name: string) {
+  const cells = await ui.findAll({ type: 'Text', text: /^[█░]$/ })
+  return cells[ROUTES.medium.indexOf(name)]
 }
 
 /** Guard: fails the test unless the progress view is drawn, so an absence check means something. */
 async function onProgress(ui: any) {
-  if (!(await ui.find({ type: 'Text', text: /^architect-ticket {2}|^execute-ticket {2}/ }))) {
+  if (!(await ui.find({ type: 'Text', text: rowOf('(architect|execute)-ticket') }))) {
     throw new Error('the progress view is not drawn')
   }
 }
@@ -253,6 +303,40 @@ test('cantOpenToast leaves out the /ticket pointer when /ticket itself was refus
 
 test('cantOpenToast names the ticket GitHub could not be reached for', () => {
   expect(cantOpenToast({ kind: 'unreachable', number: 34 })).toBe("Couldn't reach GitHub for #34. No pane opened.")
+})
+
+// formatElapsed
+
+test('formatElapsed shows seconds under a minute as 0m and two digits', () => {
+  expect(formatElapsed(42_000)).toBe('0m 42s')
+})
+
+test('formatElapsed pads seconds to two digits', () => {
+  expect(formatElapsed(4 * MIN + 5_000)).toBe('4m 05s')
+})
+
+test('formatElapsed keeps minutes and seconds just under an hour', () => {
+  expect(formatElapsed(HOUR - 1)).toBe('59m 59s')
+})
+
+test('formatElapsed switches to hours and minutes at an hour', () => {
+  expect(formatElapsed(HOUR)).toBe('1h 00m')
+})
+
+test('formatElapsed pads minutes to two digits past an hour and drops the seconds', () => {
+  expect(formatElapsed(HOUR + 3 * MIN + 59_000)).toBe('1h 03m')
+})
+
+test('formatElapsed keeps counting hours past a day', () => {
+  expect(formatElapsed(27 * HOUR)).toBe('27h 00m')
+})
+
+test('formatElapsed rounds a partial second down', () => {
+  expect(formatElapsed(999)).toBe('0m 00s')
+})
+
+test('formatElapsed reads a negative time as zero', () => {
+  expect(formatElapsed(-5_000)).toBe('0m 00s')
 })
 
 // readProgress
@@ -512,6 +596,44 @@ test('readProgress with no label counts refactor for execute-ticket with no impl
   expect(names).not.toContain('refactor-ticket')
 })
 
+const STARTED: ProgressInput = { ...MEDIUM, subjects: ['feat: #5 architect red'], newestCommitAt: NOW - HOUR }
+
+function since(input: ProgressInput, name: string) {
+  return readProgress(input).stations.find(s => s.name === name)?.since
+}
+
+test('readProgress times a running station from its run start when the run started after the newest commit', () => {
+  expect(since({ ...STARTED, run: { kind: 'orchestrator', isAlive: true, startedAt: NOW } }, 'implement-ticket')).toBe(NOW)
+})
+
+test('readProgress times a running station from the newest commit when it landed after the run started', () => {
+  const input: ProgressInput = { ...STARTED, newestCommitAt: NOW, run: { kind: 'orchestrator', isAlive: true, startedAt: NOW - HOUR } }
+  expect(since(input, 'implement-ticket')).toBe(NOW)
+})
+
+test('readProgress times a by-hand run from when this session started it', () => {
+  expect(since({ ...STARTED, run: { kind: 'by-hand', station: 'implement-ticket', startedAt: NOW } }, 'implement-ticket')).toBe(NOW)
+})
+
+test('readProgress times a station waiting on CI from the newest commit', () => {
+  const input: ProgressInput = {
+    ...STARTED,
+    subjects: ['feat: #5 implement green', 'feat: #5 architect red'],
+    newestCommitAt: NOW - MIN,
+    pr: pr('pending'),
+    run: { kind: 'orchestrator', isAlive: true, startedAt: NOW },
+  }
+  expect(since(input, 'implement-ticket')).toBe(NOW - MIN)
+})
+
+test('readProgress passes the PR checks through', () => {
+  expect(readProgress({ ...STARTED, pr: pr('failing') }).checks).toBe('failing')
+})
+
+test('readProgress gives the newest subject', () => {
+  expect(readProgress({ ...STARTED, subjects: ['docs: tidy', 'feat: #5 architect red'] }).newestSubject).toBe('docs: tidy')
+})
+
 // Triggers and opening
 
 test('a listed skill with a ticket argument opens the pane on that ticket', async ($, on) => {
@@ -720,8 +842,8 @@ test('a pane that read GitHub fine shows no unreachable line', async ($, on) => 
 // Following the branch
 
 test('switching to a branch with another number swaps the pane to that ticket', async ($, on) => {
-  const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  const { clock } = w
   await start($)
   await skill($, 'tdd-ticket')
   w.branch = '56-fix-logout'
@@ -732,8 +854,8 @@ test('switching to a branch with another number swaps the pane to that ticket', 
 })
 
 test('switching to a branch with another number retitles the pane', async ($, on) => {
-  const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  const { clock } = w
   await start($)
   await skill($, 'tdd-ticket')
   w.branch = '56-fix-logout'
@@ -742,8 +864,8 @@ test('switching to a branch with another number retitles the pane', async ($, on
 })
 
 test('a branch switch GitHub fails on keeps the shown ticket', async ($, on) => {
-  const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  const { clock } = w
   await start($)
   await skill($, 'tdd-ticket')
   w.branch = '56-fix-logout'
@@ -753,8 +875,8 @@ test('a branch switch GitHub fails on keeps the shown ticket', async ($, on) => 
 })
 
 test('a branch switch GitHub failed on swaps the ticket once GitHub answers', async ($, on) => {
-  const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  const { clock } = w
   await start($)
   await skill($, 'tdd-ticket')
   w.branch = '56-fix-logout'
@@ -766,8 +888,8 @@ test('a branch switch GitHub failed on swaps the ticket once GitHub answers', as
 })
 
 test('switching to a branch with no number keeps the shown ticket', async ($, on) => {
-  const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  const { clock } = w
   await start($)
   await skill($, 'tdd-ticket')
   w.branch = 'main'
@@ -778,8 +900,8 @@ test('switching to a branch with no number keeps the shown ticket', async ($, on
 })
 
 test('switching to a branch with no number adds the off-branch line', async ($, on) => {
-  const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  const { clock } = w
   await start($)
   await skill($, 'tdd-ticket')
   w.branch = 'main'
@@ -790,8 +912,8 @@ test('switching to a branch with no number adds the off-branch line', async ($, 
 })
 
 test('coming back to the ticket branch drops the off-branch line', async ($, on) => {
-  const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  const { clock } = w
   await start($)
   await skill($, 'tdd-ticket')
   w.branch = 'main'
@@ -822,8 +944,8 @@ test('a session ending for another reason leaves the pane open', async ($, on) =
 })
 
 test('the branch check never closes the pane on its own', async ($, on) => {
-  const clock = mock.clock(on)
   const w = world(on, { issues: ISSUES, branch: '34-add-login' })
+  const { clock } = w
   await start($)
   await skill($, 'tdd-ticket')
   w.branch = 'main'
@@ -839,7 +961,7 @@ for (const surface of SURFACES) {
     w.subjects = ['test: #6 red']
     await ready()
     const ui = await mount($, surface)
-    expect(await ui.find({ type: 'Text', text: /^review-diff {2}/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: rowOf('review-diff') })).toBeDefined()
     await ui.unmount()
   })
 }
@@ -849,7 +971,7 @@ test('the progress view takes the first effort label when the ticket has two', a
   w.subjects = ['feat: #8 architect red']
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: /^implement-ticket {2}/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -868,7 +990,7 @@ test('the progress view lists only the finished stations for a ticket with no ef
   await ready()
   const ui = await mount($, 'terminal')
   await onProgress(ui)
-  expect(await ui.find({ type: 'Text', text: /^implement-ticket {2}/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket') })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -880,7 +1002,7 @@ test('the pane switches to the progress view once the first station commits', as
   const ui = await mount($, 'terminal')
   w.subjects = ['feat: #5 architect red']
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'architect-ticket  done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('architect-ticket', 'done') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -889,7 +1011,7 @@ test('the pane opens a ticket already started on the progress view', async ($, o
   w.subjects = ['feat: #5 architect red']
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'architect-ticket  done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('architect-ticket', 'done') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -908,7 +1030,7 @@ test('the progress view draws a not-started station dim', async ($, on) => {
   w.subjects = ['feat: #5 architect red']
   await ready()
   const ui = await mount($, 'terminal')
-  expect((await ui.find({ type: 'Text', text: 'pr-ticket  not started' }))?.props.dimColor).toBe(true)
+  expect((await ui.find({ type: 'Text', text: rowOf('pr-ticket', 'not started') }))?.props.dimColor).toBe(true)
   await ui.unmount()
 })
 
@@ -933,7 +1055,7 @@ test('a live orchestrator run for the shown ticket shows the next station as run
   await orchestrator($, 5)
   const ui = await mount($, 'terminal')
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  running' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'running') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -944,7 +1066,7 @@ test('a live orchestrator run shows the station after the running one as next', 
   await orchestrator($, 5)
   const ui = await mount($, 'terminal')
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'refactor-ticket  next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('refactor-ticket', 'next') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -955,7 +1077,7 @@ test('an orchestrator run for another ticket leaves the next station as next', a
   await orchestrator($, 12)
   const ui = await mount($, 'terminal')
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'next') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -966,7 +1088,7 @@ test('an orchestrator run in the foreground leaves the next station as next', as
   await orchestrator($, 5, false)
   const ui = await mount($, 'terminal')
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'next') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -977,7 +1099,7 @@ test('a station skill started by hand for the shown ticket shows as running', as
   await skill($, 'refactor-ticket', '5')
   const ui = await mount($, 'terminal')
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'refactor-ticket  running' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('refactor-ticket', 'running') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -990,7 +1112,7 @@ test('a station started by hand stops showing as running once its commit lands',
   w.subjects = ['feat: #5 implement green', ...w.subjects]
   w.pr = { url: PR_URL, checks: 'passing', comments: [] }
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'done') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1000,7 +1122,7 @@ test('a station run in another window shows as next', async ($, on) => {
   await ready()
   const ui = await mount($, 'terminal')
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'next') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1014,7 +1136,7 @@ test('a station commit landing while the pane is open marks it done', async ($, 
   w.subjects = ['feat: #5 implement green', ...w.subjects]
   w.pr = { url: PR_URL, checks: 'passing', comments: [] }
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'done') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1024,7 +1146,7 @@ test('the head station shows waiting on CI while the PR checks run', async ($, o
   w.pr = { url: PR_URL, checks: 'pending', comments: [] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  waiting on CI' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'waiting on CI') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1034,7 +1156,7 @@ test('the head station shows failed when a PR check fails', async ($, on) => {
   w.pr = { url: PR_URL, checks: 'failing', comments: [] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'failed') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1044,7 +1166,7 @@ test('the head station shows waiting on CI while a commit status is pending', as
   w.pr = { url: PR_URL, rollup: [{ __typename: 'StatusContext', context: 'ci', state: 'PENDING' }], comments: [] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  waiting on CI' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'waiting on CI') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1054,7 +1176,7 @@ test('the head station shows failed when a commit status errors', async ($, on) 
   w.pr = { url: PR_URL, rollup: [{ __typename: 'StatusContext', context: 'ci', state: 'ERROR' }], comments: [] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  failed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'failed') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1064,7 +1186,7 @@ test('a station note on the ticket PR marks it done', async ($, on) => {
   w.pr = { url: PR_URL, comments: ['Ticket PR body', '## review-diff note\n\nAll clear.'] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'review-diff  done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('review-diff', 'done') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1074,7 +1196,7 @@ test('a station note heading with leading space marks it done', async ($, on) =>
   w.pr = { url: PR_URL, comments: ['  ## review-diff note'] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'review-diff  done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('review-diff', 'done') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1084,7 +1206,7 @@ test('a station note heading below the first line of a comment does not count', 
   w.pr = { url: PR_URL, comments: ['Thanks.\n\n## review-diff note'] }
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'review-diff  next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('review-diff', 'next') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1106,7 +1228,7 @@ test('the progress view keeps its stations when the branch switches to one with 
   w.branch = 'main'
   w.subjects = []
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'architect-ticket  done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('architect-ticket', 'done') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1136,7 +1258,7 @@ test('the progress view shows the head station done when no PR exists', async ($
   w.pr = undefined
   await ready()
   const ui = await mount($, 'terminal')
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'done') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1148,7 +1270,7 @@ test('a failed PR read keeps the last progress', async ($, on) => {
   const ui = await mount($, 'terminal')
   w.isPrDown = true
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  waiting on CI' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'waiting on CI') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1174,7 +1296,7 @@ test('an orchestrator that stopped leaves its next station as next', async ($, o
   await exited($, 1)
   const ui = await mount($, 'terminal')
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'next') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1199,7 +1321,7 @@ test('an orchestrator that exits 0 leaves the next station as next', async ($, o
   await exited($, 0)
   const ui = await mount($, 'terminal')
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: 'implement-ticket  next' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'next') })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1219,7 +1341,7 @@ for (const surface of SURFACES) {
     await ready()
     const ui = await mount($, surface)
     await ui.press({ key: 'Show progress' })
-    expect(await ui.find({ type: 'Text', text: 'architect-ticket  next' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: rowOf('architect-ticket', 'next') })).toBeDefined()
     await ui.unmount()
   })
 
@@ -1255,6 +1377,440 @@ test('the pane opens a new ticket on its own view after a flip on the last one',
   w.branch = '6-small-fix'
   w.subjects = ['test: #6 red']
   await clock.advance(5000)
-  expect(await ui.find({ type: 'Text', text: /^execute-ticket {2}/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: rowOf('execute-ticket') })).toBeDefined()
+  await ui.unmount()
+})
+
+const ARCHITECT = 'feat: #5 architect red'
+const GREEN = 'feat: #5 implement green'
+
+// Station rows
+
+test('a done station draws its symbol in the done colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  const r = await row(ui, 'architect-ticket')
+  expect([r.text.startsWith(`${S.done} `), r.props.color]).toEqual([true, C.done])
+  await ui.unmount()
+})
+
+test('a failed station draws its symbol in the failed colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'failing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  const r = await row(ui, 'implement-ticket')
+  expect([r.text.startsWith(`${S.failed} `), r.props.color]).toEqual([true, C.failed])
+  await ui.unmount()
+})
+
+test('a station waiting on CI draws a spinner frame in the waiting colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'pending', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  const r = await row(ui, 'implement-ticket')
+  expect([S.spinner.includes(r.text[0]), r.props.color]).toEqual([true, C.waiting])
+  await ui.unmount()
+})
+
+test('a running station draws a spinner frame in the running colour', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  await orchestrator($, 5)
+  const ui = await mount($, 'terminal')
+  await clock.advance(1000)
+  const r = await row(ui, 'implement-ticket')
+  expect([S.spinner.includes(r.text[0]), r.props.color]).toEqual([true, C.running])
+  await ui.unmount()
+})
+
+test('a next station draws the idle symbol in the next colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  const r = await row(ui, 'implement-ticket')
+  expect([r.text.startsWith(`${S.idle} `), r.props.color]).toEqual([true, C.next])
+  await ui.unmount()
+})
+
+test('a not-started station draws the idle symbol dim', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  const r = await row(ui, 'pr-ticket')
+  expect([r.text.startsWith(`${S.idle} `), r.props.dimColor]).toEqual([true, true])
+  await ui.unmount()
+})
+
+test('a not-started station has no colour of its own', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await row(ui, 'pr-ticket')).props.color).toBeUndefined()
+  await ui.unmount()
+})
+
+test('station names are padded so the state words line up', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await row(ui, 'pr-ticket')).text).toBe(`${S.idle} ${'pr-ticket'.padEnd('architect-ticket'.length)}  not started`)
+  await ui.unmount()
+})
+
+test('the spinner turns each second', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  await orchestrator($, 5)
+  const ui = await mount($, 'terminal')
+  await clock.advance(1000)
+  const before = (await row(ui, 'implement-ticket')).text[0]
+  await clock.advance(1000)
+  expect((await row(ui, 'implement-ticket')).text[0]).not.toBe(before)
+  await ui.unmount()
+})
+
+// Timers
+
+test('a running row times from when this session started the orchestrator', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  await orchestrator($, 5)
+  const ui = await mount($, 'terminal')
+  await clock.advance(4 * MIN + 12_000)
+  expect((await row(ui, 'implement-ticket')).text).toMatch(/running {2}4m 12s$/)
+  await ui.unmount()
+})
+
+test('a running row times from a commit that landed after the run started', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  await orchestrator($, 5)
+  const ui = await mount($, 'terminal')
+  await clock.advance(MIN)
+  w.subjects = ['docs: note', ARCHITECT]
+  w.newestAt = NOW + MIN
+  await clock.advance(MIN + 12_000)
+  expect((await row(ui, 'implement-ticket')).text).toMatch(/running {2}1m 12s$/)
+  await ui.unmount()
+})
+
+test('a running row counts up each second between reads', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  await orchestrator($, 5)
+  const ui = await mount($, 'terminal')
+  await clock.advance(6_000)
+  expect((await row(ui, 'implement-ticket')).text).toMatch(/running {2}0m 06s$/)
+  await ui.unmount()
+})
+
+test('a station started by hand times from when its skill started', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  await skill($, 'implement-ticket', '5')
+  const ui = await mount($, 'terminal')
+  await clock.advance(42_000)
+  expect((await row(ui, 'implement-ticket')).text).toMatch(/running {2}0m 42s$/)
+  await ui.unmount()
+})
+
+test('a row waiting on CI times from the newest commit', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.newestAt = NOW - 4 * MIN - 12_000
+  w.pr = { url: PR_URL, checks: 'pending', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await row(ui, 'implement-ticket')).text).toMatch(/waiting on CI {2}4m 12s$/)
+  await ui.unmount()
+})
+
+test('a station run outside this session shows as next with no timer', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  await clock.advance(5000)
+  expect((await row(ui, 'implement-ticket')).text).toMatch(/ {2}next$/)
+  await ui.unmount()
+})
+
+test('a failed row shows no timer', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'failing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await row(ui, 'implement-ticket')).text).toMatch(/ {2}failed$/)
+  await ui.unmount()
+})
+
+test('a running row shows no timer when the branch has no commits of its own', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.pr = undefined
+  await ready()
+  await orchestrator($, 5)
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'Show progress' })
+  await clock.advance(1000)
+  expect((await row(ui, 'architect-ticket')).text).toMatch(/ {2}running$/)
+  await ui.unmount()
+})
+
+test('a branch with no commits of its own shows no commit subject', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.pr = undefined
+  await ready()
+  await orchestrator($, 5)
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'Show progress' })
+  await clock.advance(1000)
+  await row(ui, 'architect-ticket')
+  const texts = await ui.findAll({ type: 'Text' })
+  const dimNotRowOrCell = texts.filter(
+    (t: any) => t.props.dimColor && !/^[█░]$/.test(t.text) && !/^\S \S+-ticket /.test(t.text),
+  )
+  expect(dimNotRowOrCell).toEqual([])
+  await ui.unmount()
+})
+
+test('a done row shows no timer', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'passing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await row(ui, 'implement-ticket')).text).toMatch(/ {2}done$/)
+  await ui.unmount()
+})
+
+// The header
+
+test('the header shows the effort level', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: /^medium/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the header counts finished stations out of the route', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'passing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: '2 of 5' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the header counts a station waiting on CI as finished', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'pending', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: '2 of 5' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the header counts a failed station as finished', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'failing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: '2 of 5' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a done station fills its bar cell in the done colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  const found = await cell(ui, 'architect-ticket')
+  expect([found?.text, found?.props.color]).toEqual(['█', C.done])
+  await ui.unmount()
+})
+
+test('a station waiting on CI fills its bar cell in the waiting colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'pending', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  const found = await cell(ui, 'implement-ticket')
+  expect([found?.text, found?.props.color]).toEqual(['█', C.waiting])
+  await ui.unmount()
+})
+
+test('a failed station fills its bar cell in the failed colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [GREEN, ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'failing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  const found = await cell(ui, 'implement-ticket')
+  expect([found?.text, found?.props.color]).toEqual(['█', C.failed])
+  await ui.unmount()
+})
+
+test('a running station leaves its bar cell empty in the running colour', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  await orchestrator($, 5)
+  const ui = await mount($, 'terminal')
+  await clock.advance(1000)
+  const found = await cell(ui, 'implement-ticket')
+  expect([found?.text, found?.props.color]).toEqual(['░', C.running])
+  await ui.unmount()
+})
+
+test('an unstarted station leaves its bar cell empty and dim', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  const found = await cell(ui, 'pr-ticket')
+  expect([found?.text, found?.props.dimColor]).toEqual(['░', true])
+  await ui.unmount()
+})
+
+test('with no effort label the header shows no bar', async ($, on) => {
+  const { w, ready } = await open($, on, 7)
+  w.subjects = ['feat: #7 architect red']
+  await ready()
+  const ui = await mount($, 'terminal')
+  await row(ui, 'architect-ticket')
+  expect(await cell(ui, 'architect-ticket')).toBeUndefined()
+  await ui.unmount()
+})
+
+// The PR line
+
+test('the PR line shows passing checks in the done colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'passing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await ui.find({ type: 'Text', text: 'checks passing' }))?.props.color).toBe(C.done)
+  await ui.unmount()
+})
+
+test('the PR line shows running checks in the waiting colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'pending', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await ui.find({ type: 'Text', text: 'checks running' }))?.props.color).toBe(C.waiting)
+  await ui.unmount()
+})
+
+test('the PR line shows failing checks in the failed colour', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  w.pr = { url: PR_URL, checks: 'failing', comments: [] }
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await ui.find({ type: 'Text', text: 'checks failing' }))?.props.color).toBe(C.failed)
+  await ui.unmount()
+})
+
+test('the PR line shows no check words when the head commit has no checks', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  await row(ui, 'architect-ticket')
+  expect(await ui.find({ type: 'Text', text: /checks/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+// The newest commit subject
+
+test('the newest commit subject shows dimmed', async ($, on) => {
+  const { w, ready } = await open($, on)
+  w.subjects = ['docs: tidy the readme', ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await ui.find({ type: 'Text', text: 'docs: tidy the readme' }))?.props.dimColor).toBe(true)
+  await ui.unmount()
+})
+
+test('a commit landing while the pane is open shows as the newest subject on the next read', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  w.subjects = ['docs: tidy the readme', ARCHITECT]
+  await clock.advance(5000)
+  expect(await ui.find({ type: 'Text', text: 'docs: tidy the readme' })).toBeDefined()
+  await ui.unmount()
+})
+
+// Warning colours
+
+test('the unreachable line shows in the warning colour', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  w.branch = '6-small-fix'
+  w.issues = {}
+  await clock.advance(5000)
+  expect((await ui.find({ type: 'Text', text: "Couldn't reach GitHub. Showing the last copy." }))?.props.color).toBe(C.warning)
+  await ui.unmount()
+})
+
+test('the off-branch line shows in the warning colour', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  const ui = await mount($, 'terminal')
+  w.branch = 'docs-tidy'
+  await clock.advance(5000)
+  expect((await ui.find({ type: 'Text', text: 'Off its branch: on docs-tidy.' }))?.props.color).toBe(C.warning)
+  await ui.unmount()
+})
+
+test('the no-effort-label line shows in the warning colour', async ($, on) => {
+  const { w, ready } = await open($, on, 7)
+  w.subjects = ['feat: #7 architect red']
+  await ready()
+  const ui = await mount($, 'terminal')
+  expect((await ui.find({ type: 'Text', text: 'No effort label, so only finished stations show.' }))?.props.color).toBe(C.warning)
+  await ui.unmount()
+})
+
+test('the orchestrator-stopped line shows in the stopped colour', async ($, on) => {
+  const { clock, w, ready } = await open($, on)
+  w.subjects = [ARCHITECT]
+  await ready()
+  await orchestrator($, 5)
+  await exited($, 3)
+  const ui = await mount($, 'terminal')
+  await clock.advance(5000)
+  expect((await ui.find({ type: 'Text', text: 'The orchestrator stopped.' }))?.props.color).toBe(C.stopped)
   await ui.unmount()
 })
