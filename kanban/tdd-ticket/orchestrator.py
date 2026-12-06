@@ -24,8 +24,11 @@ _ROUTES = {
 }
 _RETRY_MODEL = {"sonnet": "opus", "opus": "opus"}
 _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
-          "       orchestrator.py run <issue> <branch> <level> "
+          "       orchestrator.py run <issue> <branch> <level> [--acceptance <command>] "
           "[--resume <station> <step> <model>] [--answer <text>]...")
+
+# How long validate lets an acceptance command run before killing it.
+ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
 
 # Per station: (leg words it must write, leg words it may write).
 _STATION_LEGS = {
@@ -274,7 +277,8 @@ class Outcome:
     report: str = ""
 
 
-def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Outcome:
+def run(issue: int, branch: str, level: str, resume: Resume | None = None,
+        acceptance: str | None = None) -> Outcome:
     """Run every station after the grill for one ticket, in order, headless.
 
     `level` picks the route, each station on its own model:
@@ -299,6 +303,14 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None) -> Ou
     On "medium" and "major", with no `resume`, the run first checks that
     `origin/<branch>` ends in this ticket's `architect red` commit, and ends
     as "stop" before any station when it doesn't.
+
+    `acceptance` is the shell command `tdd-ticket` proved red on the architect
+    commit, running only the ticket's acceptance file. On "medium" and
+    "major" it judges implement-ticket and refactor-ticket in place of CI, as
+    `validate` describes, so neither waits for checks and a head commit with
+    no checks doesn't halt them. It is None on "minor". `main` refuses a
+    missing one on "medium" and "major" and a given one on "minor", so `run`
+    trusts it.
 
     With `resume`, the run skips the stations before `resume.station`, starts
     that station at `resume.step` on `resume.model` with every answer in its
@@ -381,12 +393,13 @@ class Validation:
     no_checks: bool
 
 
-def validate(station: str, issue: int, branch: str, before: str, result: str) -> Validation:
+def validate(station: str, issue: int, branch: str, before: str, result: str,
+             acceptance: str | None = None) -> Validation:
     """Check what one station left behind, from git, GitHub and its result.
 
     `before` is the commit `origin/<branch>` pointed at when the station
     started. `result` is the session's final message, or "" when it crashed
-    or spent its cap.
+    or spent its cap. `acceptance` is the command `run` got, or None.
 
     Checks, in this order:
 
@@ -408,10 +421,24 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
          `smells and records` and `spec drift`.
 
        A commit on the local branch but not on `origin` fails this check.
-    3. **CI.** Waits for every check on the ticket PR's head commit to finish.
-       Any check that ends in anything but success or skipped fails, and so
-       does a check still pending after 30 minutes. No
-       checks at all sets `no_checks` and adds no failure line.
+    3. **Acceptance or CI.** For implement-ticket and refactor-ticket with an
+       `acceptance` command, the acceptance check runs and CI is never read,
+       so `no_checks` stays False. Otherwise, the CI check runs.
+
+       - **Acceptance.** Fails with `uncommitted changes in the project root`
+         when a tracked file in the current directory's checkout differs
+         from `HEAD`, and with `HEAD is not origin/<branch>` when the two
+         commits differ. Either one skips the command. Otherwise runs
+         `acceptance` through the shell in the current directory, its output
+         captured. Exit 0 passes. Any other exit fails with
+         `acceptance command exited <code>`, and a command still running
+         after `ACCEPTANCE_TIMEOUT_SECONDS` is killed and fails with
+         `acceptance command still running after <minutes> minutes`.
+         Untracked files don't count as changes.
+       - **CI.** Waits for every check on the ticket PR's head commit to
+         finish. Any check that ends in anything but success or skipped
+         fails, and so does a check still pending after 30 minutes. No
+         checks at all sets `no_checks` and adds no failure line.
     4. **Records.** No file under `docs/adr/` or `docs/pcr/` changed in
        `before..origin/<branch>`, except a new ADR carrying `**Status:** found`
        written by refactor-ticket, review-diff or execute-ticket.
@@ -498,9 +525,12 @@ def main(argv: list[str]) -> int:
     - `gate <ticket> [--branch <branch>]` calls `gate`. On a pass it prints
       `<level> <branch>` and returns 0. On a stop it prints the stop line and
       returns 1.
-    - `run <issue> <branch> <level> [--resume <station> <step> <model>]
-      [--answer <text>]...` calls `run`. Each `--answer` is one earlier answer
-      for the resumed station, oldest first, and needs `--resume`.
+    - `run <issue> <branch> <level> [--acceptance <command>] [--resume
+      <station> <step> <model>] [--answer <text>]...` calls `run`.
+      `--acceptance` takes the whole command as one argument and is passed
+      on as `run`'s `acceptance`. Each `--answer` is one earlier answer for
+      the resumed station, oldest first, and needs `--resume`. Flags may come
+      in any order after `<level>`.
 
     `run` prints the Outcome as aligned `Name      value` lines, `Status`
     first, then every non-empty field among `PR`, `Station`, `Step`, `Point`,
@@ -508,8 +538,9 @@ def main(argv: list[str]) -> int:
     0 for "done", 1 for "stop", 3 for "halt" and 4 for "not minor".
 
     Bad arguments, including `--answer` without `--resume`, a `--resume`
-    station not on the level's route and a `--resume` model other than
-    sonnet or opus, print usage and
+    station not on the level's route, a `--resume` model other than sonnet
+    or opus, a missing or empty `--acceptance` on medium or major, an
+    `--acceptance` on minor and a repeated `--acceptance`, print usage and
     return 2.
     """
     if argv[:1] == ["gate"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--branch")):
