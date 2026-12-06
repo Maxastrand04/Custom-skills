@@ -103,16 +103,26 @@ def _acceptance_failures(branch, command):
         failures.append(f"HEAD is not origin/{branch}")
     if failures:
         return failures
-    # Its own process group, so a timeout kills the test runner along with the shell.
+    code = _exit_code_within(command, ACCEPTANCE_TIMEOUT_SECONDS)
+    if code is None:
+        return [f"acceptance command still running after {ACCEPTANCE_TIMEOUT_SECONDS // 60} minutes"]
+    return [f"acceptance command exited {code}"] if code else []
+
+
+def _exit_code_within(command, seconds):
+    """`command`'s exit code, run through the shell with its output discarded.
+
+    None when it runs past `seconds`, after killing the shell and every
+    process it started.
+    """
     proc = subprocess.Popen(command, shell=True, start_new_session=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        code = proc.wait(timeout=ACCEPTANCE_TIMEOUT_SECONDS)
+        return proc.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
-        return [f"acceptance command still running after {ACCEPTANCE_TIMEOUT_SECONDS // 60} minutes"]
-    return [f"acceptance command exited {code}"] if code else []
+        return None
 
 
 def _ci_check(branch):
@@ -128,12 +138,16 @@ def _ci_check(branch):
             for check in checks if check["bucket"] not in ("pass", "skipping")], not checks
 
 
+def _usage():
+    print(_USAGE, file=sys.stderr)
+    return 2
+
+
 def _run_command(args):
     try:
         issue = int(args[0])
     except ValueError:
-        print(_USAGE, file=sys.stderr)
-        return 2
+        return _usage()
     branch, level = args[1], args[2]
     resume_args, answers, acceptance = None, [], None
     i = 3
@@ -148,18 +162,12 @@ def _run_command(args):
             acceptance = args[i + 1]
             i += 2
         else:
-            print(_USAGE, file=sys.stderr)
-            return 2
-    if (level == "minor" and acceptance is not None) or (level in ("medium", "major") and not acceptance):
-        print(_USAGE, file=sys.stderr)
-        return 2
-    if answers and resume_args is None:
-        print(_USAGE, file=sys.stderr)
-        return 2
-    if resume_args and (resume_args[0] not in [station for station, _ in _ROUTES.get(level, [])]
-                        or resume_args[2] not in _RETRY_MODEL):
-        print(_USAGE, file=sys.stderr)
-        return 2
+            return _usage()
+    if ((level == "minor" and acceptance is not None) or (level in ("medium", "major") and not acceptance)
+            or (answers and resume_args is None)
+            or (resume_args and (resume_args[0] not in [station for station, _ in _ROUTES.get(level, [])]
+                                 or resume_args[2] not in _RETRY_MODEL))):
+        return _usage()
     resume = None
     if resume_args:
         resume = Resume(station=resume_args[0], step=resume_args[1], answers=tuple(answers),
@@ -593,8 +601,7 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["run"] and len(argv) >= 4:
         return _run_command(argv[1:])
-    print(_USAGE, file=sys.stderr)
-    return 2
+    return _usage()
 
 
 if __name__ == "__main__":
