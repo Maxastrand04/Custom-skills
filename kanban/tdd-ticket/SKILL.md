@@ -20,7 +20,7 @@ Run `orchestrator.py gate <ticket>`, adding `--branch <branch>` when the user na
 
 - **Exit 1.** Print the one line it printed and stop. Do nothing else.
 - **Exit 2.** The reference is malformed. Say so and stop.
-- **Exit 0.** It printed `<level> <branch>`. Keep both. `medium` or `major` go to step 2, `minor` to step 3.
+- **Exit 0.** It printed `<level> <branch>`. Keep both. `medium` or `major` go to step 2, `minor` to step 4.
 
 ## 2. Architect with the user (medium, major)
 
@@ -28,9 +28,15 @@ Invoke `architect-ticket` through the Skill tool with the ticket reference, in t
 
 It ends with its `architect red` commit pushed. A grill that ends without one, because the user stopped it or it halted, ends here too. Never start the orchestrator without a pushed architect commit.
 
-## 3. Run the orchestrator
+## 3. Prove the acceptance command (medium, major)
 
-Run `orchestrator.py run <N> <branch> <level>` with the Bash tool and `run_in_background: true`, since a route takes a long time. When it exits, it has printed aligned `Name  value` lines, `Status` first. Act on its exit code:
+Pick one shell command that runs only the acceptance file the architect commit added, with the project's own test runner, the way its CI or README runs tests. Run it once from the project root, with the architect commit checked out.
+
+It is **proven** when it exits non-zero and its output names the acceptance file. Exit 0 means it ran none of the red tests, and output without the file's name means it failed for another reason, such as a typo or a missing runner. Either way, pick again. After two commands that aren't proven, show the user both commands and their last lines of output, and stop until they give you one. Never start the orchestrator without a proven command. See ADR-0016.
+
+## 4. Run the orchestrator
+
+Run `orchestrator.py run <N> <branch> <level> --acceptance "<command>"` on `medium` and `major`, or `orchestrator.py run <N> <branch> minor` on `minor`, with the Bash tool and `run_in_background: true`, since a route takes a long time. When it exits, it has printed aligned `Name  value` lines, `Status` first. Act on its exit code:
 
 - **0, done.** Print the `PR` line, then every line after the fields, verbatim. Those are `pr-ticket`'s report. Stop.
 - **1, stop.** Print its `Point` line and stop.
@@ -48,10 +54,10 @@ Run `orchestrator.py run <N> <branch> <level>` with the Bash tool and `run_in_ba
 
 Ask the user in this chat. Never post an escalation as a PR comment, and never send the user to a new session. Give the `Station`, `Step`, `Point`, `Evidence` and `Options` lines as the orchestrator printed them, and wait.
 
-If the user says stop, stop. Otherwise restart the orchestrator at that station and step, and act on its exit code as in step 3:
+If the user says stop, stop. Otherwise restart the orchestrator at that station and step, and act on its exit code as in step 4:
 
 ```
-orchestrator.py run <N> <branch> <level> --resume <Station> <Step> <Model> --answer <first> --answer <second> ...
+orchestrator.py run <N> <branch> <level> [--acceptance "<command>"] --resume <Station> <Step> <Model> --answer <first> --answer <second> ...
 ```
 
-Pass one `--answer` for every answer the user gave this station in this run, oldest first. Nothing else remembers them, since the orchestrator keeps no state between runs. See ADR-0015.
+Pass the same `--acceptance` command as the first run on `medium` and `major`, and one `--answer` for every answer the user gave this station in this run, oldest first. Nothing else remembers them, since the orchestrator keeps no state between runs. See ADR-0015.

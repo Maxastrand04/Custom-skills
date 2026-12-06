@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -477,11 +478,22 @@ class RunRouteTests(unittest.TestCase):
             ("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")]))
 
     def test_minor_stops_when_gh_fails_before_the_branch_exists(self):
-        """A failed `gh repo view` before a minor branch exists ends as stop and starts no station."""
-        with mock.patch.object(github, "default_branch", side_effect=RuntimeError("gh repo view failed: auth")):
-            outcome = orc.run(N, BRANCH, "minor")
-        self.assertEqual((outcome.status, outcome.point, self.w.claude_calls()),
-                         ("stop", "gh repo view failed: auth", []))
+        """A failed gh call before a minor branch exists ends as stop and starts no station."""
+        self.w.set(gh_fail=True)
+        outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual((outcome.status, "HTTP 401: Bad credentials" in outcome.point, self.w.claude_calls()),
+                         ("stop", True, []))
+
+    def test_stops_an_unknown_level(self):
+        """A level other than minor, medium or major ends as stop."""
+        self.assertEqual(orc.run(N, BRANCH, "huge").status, "stop")
+
+    def test_failing_ci_fails_execute_ticket(self):
+        """On the minor route, failing CI on execute-ticket's commit fails it."""
+        self.w.branch()
+        self.w.set(checks={"*": PASS, f"feat: #{N} green": FAIL})
+        orc.run(N, BRANCH, "minor")
+        self.assertEqual([s for s, _ in self.w.stations()].count("execute-ticket"), 2)
 
     def test_minor_runs_execute_then_review_then_pr(self):
         """Minor runs execute-ticket, review-diff and pr-ticket, each on its own model."""
@@ -514,14 +526,16 @@ class RunRouteTests(unittest.TestCase):
         self.assertTrue(all(c["argv"][-1].startswith(f"/{c['station']} ") for c in self.w.claude_calls()))
 
     def test_every_station_prompt_passes_ticket_and_branch(self):
-        """Every station's prompt carries the ticket number and branch and skips the Skill tool."""
+        """Every station's prompt carries the ticket number and branch."""
         self.w.red_branch()
         orc.run(N, BRANCH, "major")
-        for call in self.w.claude_calls():
-            prompt = call["argv"][-1]
-            self.assertIn(f"#{N}", prompt)
-            self.assertIn(BRANCH, prompt)
-            self.assertNotIn("Skill tool", prompt)
+        self.assertTrue(all(f"#{N}" in c["argv"][-1] and BRANCH in c["argv"][-1] for c in self.w.claude_calls()))
+
+    def test_no_station_prompt_mentions_the_skill_tool(self):
+        """No station's prompt sends it through the Skill tool."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        self.assertFalse(any("Skill tool" in c["argv"][-1] for c in self.w.claude_calls()))
 
     def test_every_station_runs_orchestrated(self):
         """Every station's session gets the line `Option: orchestrated`."""
@@ -712,6 +726,13 @@ class ResumeTests(unittest.TestCase):
         """A resumed run starts on a branch past its architect commit."""
         self.assertNotEqual(self.resume().status, "stop")
 
+    def test_resumed_run_uses_acceptance(self):
+        """A resumed run judges the resumed station by the acceptance command."""
+        outcome = orc.run(N, BRANCH, "major", orc.Resume(
+            station="refactor-ticket", step="5. Records", answers=("keep it",), model="opus"),
+            acceptance="exit 1")
+        self.assertEqual((outcome.status, outcome.station), ("halt", "refactor-ticket"))
+
 
 class RetryTests(unittest.TestCase):
     def setUp(self):
@@ -787,6 +808,59 @@ class RetryTests(unittest.TestCase):
         orc.run(N, BRANCH, "major")
         self.assertEqual([s for s, _ in self.w.stations()].count("implement-ticket"), 2)
 
+    def test_failing_acceptance_retries_on_opus(self):
+        """A failing acceptance command reruns implement-ticket once on opus."""
+        orc.run(N, BRANCH, "major", acceptance="exit 1")
+        self.assertEqual(self.w.stations()[:2], [("implement-ticket", "sonnet"), ("implement-ticket", "opus")])
+
+    def test_failing_acceptance_twice_names_the_exit_code(self):
+        """Two failing acceptance runs halt with evidence naming the exit code."""
+        outcome = orc.run(N, BRANCH, "major", acceptance="exit 5")
+        self.assertIn("acceptance command exited 5", outcome.evidence)
+
+
+class AcceptanceCommandRunTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+
+    def count(self, station):
+        return [s for s, _ in self.w.stations()].count(station)
+
+    def test_implement_passes_on_acceptance_despite_failing_ci(self):
+        """implement-ticket passes when the acceptance command passes, even with CI failing on stale tests."""
+        self.w.set(checks={"*": PASS, f"feat: #{N} implement green": FAIL})
+        orc.run(N, BRANCH, "major", acceptance="exit 0")
+        self.assertEqual(self.count("implement-ticket"), 1)
+
+    def test_refactor_passes_on_acceptance_despite_failing_ci(self):
+        """refactor-ticket passes when the acceptance command passes, even with CI failing."""
+        self.w.set(checks={"*": PASS, f"refactor: #{N} refactor": FAIL})
+        orc.run(N, BRANCH, "major", acceptance="exit 0")
+        self.assertEqual(self.count("refactor-ticket"), 1)
+
+    def test_stale_suite_run_ends_done(self):
+        """A run whose CI fails until unit-test-ticket's commit ends done."""
+        self.w.set(checks={"*": PASS, f"feat: #{N} implement green": FAIL, f"refactor: #{N} refactor": FAIL})
+        self.assertEqual(orc.run(N, BRANCH, "major", acceptance="exit 0").status, "done")
+
+    def test_no_checks_does_not_halt_implement(self):
+        """A head commit with no checks doesn't halt implement-ticket when it has an acceptance command."""
+        self.w.set(checks={"*": PASS, f"feat: #{N} implement green": []})
+        self.assertEqual(orc.run(N, BRANCH, "major", acceptance="exit 0").status, "done")
+
+    def test_unit_test_ticket_reads_ci(self):
+        """unit-test-ticket is judged by CI, so failing checks on its commit fail it."""
+        self.w.set(checks={"*": PASS, f"test: #{N} tidy and fold": FAIL})
+        orc.run(N, BRANCH, "major", acceptance="exit 0")
+        self.assertEqual(self.count("unit-test-ticket"), 2)
+
+    def test_unit_test_ticket_halts_on_no_checks(self):
+        """unit-test-ticket's head commit with no checks halts the run."""
+        self.w.set(checks={"*": PASS, f"test: #{N} tidy and fold": []})
+        outcome = orc.run(N, BRANCH, "major", acceptance="exit 0")
+        self.assertEqual((outcome.status, outcome.station), ("halt", "unit-test-ticket"))
+
 
 class NoChecksTests(unittest.TestCase):
     def setUp(self):
@@ -857,12 +931,13 @@ class ValidateTests(unittest.TestCase):
         self.w.red_branch()
         self.before = self.w.head()
 
-    def check(self, station, *subjects, files=None, delete=(), push=True, result=None):
+    def check(self, station, *subjects, files=None, delete=(), push=True, result=None, acceptance=None):
         for subject in subjects:
             self.w.commit(subject, files, delete)
         if push:
             self.w.push()
-        return orc.validate(station, N, BRANCH, self.before, block(station) if result is None else result)
+        return orc.validate(station, N, BRANCH, self.before, block(station) if result is None else result,
+                            acceptance)
 
     def test_passes_a_clean_station(self):
         """A station with its block, commits, green CI and no record change passes."""
@@ -938,9 +1013,112 @@ class ValidateTests(unittest.TestCase):
         self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green", push=False).failures)
 
     def test_fails_a_failing_check(self):
-        """A failing CI check fails."""
+        """A failing CI check fails, naming the check, when there is no acceptance command."""
         self.w.set(checks={"*": FAIL})
-        self.assertTrue(self.check("implement-ticket", f"feat: #{N} implement green").failures)
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green").failures,
+                         ("CI check tests ended failure",))
+
+    def test_fails_without_an_open_ticket_pr(self):
+        """With no open ticket PR there is no CI to read, so the station fails."""
+        self.w.set(prs={})
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green").failures,
+                         (f"no open ticket PR for {BRANCH}",))
+
+    def test_implement_passes_with_failing_ci(self):
+        """implement-ticket with a passing command passes while CI fails."""
+        self.w.set(checks={"*": FAIL})
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green", acceptance="exit 0"),
+                         orc.Validation(failures=(), no_checks=False))
+
+    def test_refactor_passes_with_failing_ci(self):
+        """refactor-ticket with a passing command passes while CI fails."""
+        self.w.set(checks={"*": FAIL})
+        self.assertEqual(self.check("refactor-ticket", f"refactor: #{N} refactor", acceptance="exit 0").failures, ())
+
+    def test_acceptance_check_leaves_no_checks_false(self):
+        """A head commit with no checks leaves no_checks False for an acceptance-judged station."""
+        self.w.set(checks={"*": []})
+        self.assertFalse(self.check("implement-ticket", f"feat: #{N} implement green",
+                                    acceptance="exit 0").no_checks)
+
+    def test_unit_test_ticket_reads_ci_with_acceptance(self):
+        """unit-test-ticket reads CI even when given an acceptance command."""
+        self.w.set(checks={"*": FAIL})
+        self.assertEqual(self.check("unit-test-ticket", f"test: #{N} tidy and fold", acceptance="exit 0").failures,
+                         ("CI check tests ended failure",))
+
+    def test_nonzero_exit_fails_with_its_code(self):
+        """A non-zero exit fails with a line naming the exit code."""
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green", acceptance="exit 3").failures,
+                         ("acceptance command exited 3",))
+
+    def test_runs_in_the_project_root(self):
+        """The command runs in the current directory, the project root."""
+        marker = self.w.dir / "ran.txt"
+        self.check("implement-ticket", f"feat: #{N} implement green", acceptance=f"pwd -P > '{marker}'")
+        self.assertEqual(marker.exists() and marker.read_text().strip(), str(self.w.work.resolve()))
+
+    def test_runs_through_the_shell(self):
+        """The command is a shell line, so `&&` chains work."""
+        self.assertEqual(self.check("implement-ticket", f"feat: #{N} implement green",
+                                    acceptance="true && exit 4").failures,
+                         ("acceptance command exited 4",))
+
+    def test_dirty_tree_fails(self):
+        """A tracked file changed in the project root fails the acceptance check."""
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.w.write({"README.md": "changed\n"})
+        self.assertEqual(self.check("implement-ticket", acceptance="exit 0").failures,
+                         ("uncommitted changes in the project root",))
+
+    def test_dirty_tree_skips_the_command(self):
+        """A dirty project root fails without running the command."""
+        marker = self.w.dir / "ran.txt"
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.w.write({"README.md": "changed\n"})
+        self.check("implement-ticket", acceptance=f"touch '{marker}'")
+        self.assertFalse(marker.exists())
+
+    def test_untracked_file_does_not_fail(self):
+        """An untracked file in the project root doesn't count as a change."""
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.w.write({".pytest_cache/leftover": "x\n"})
+        self.assertEqual(self.check("implement-ticket", acceptance="exit 0").failures, ())
+
+    def test_head_behind_origin_fails(self):
+        """A HEAD that differs from origin/<branch> fails the acceptance check."""
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.w.git("checkout", "-q", "--detach", "HEAD~1")
+        self.assertIn(f"HEAD is not origin/{BRANCH}",
+                      self.check("implement-ticket", push=False, acceptance="exit 0").failures)
+
+    def test_head_mismatch_skips_the_command(self):
+        """A HEAD that differs from origin/<branch> fails without running the command."""
+        marker = self.w.dir / "ran.txt"
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.w.git("checkout", "-q", "--detach", "HEAD~1")
+        self.check("implement-ticket", push=False, acceptance=f"touch '{marker}'")
+        self.assertFalse(marker.exists())
+
+    def test_command_past_the_timeout_fails(self):
+        """A command still running after ACCEPTANCE_TIMEOUT_SECONDS fails."""
+        with mock.patch.object(orc, "ACCEPTANCE_TIMEOUT_SECONDS", 1):
+            failures = self.check("implement-ticket", f"feat: #{N} implement green", acceptance="sleep 10").failures
+        self.assertEqual(failures, ("acceptance command still running after 0 minutes",))
+
+    def test_timeout_kills_the_processes_the_command_started(self):
+        """A timed-out command's child processes die with it."""
+        marker = self.w.dir / "ran.txt"
+        with mock.patch.object(orc, "ACCEPTANCE_TIMEOUT_SECONDS", 1):
+            self.check("implement-ticket", f"feat: #{N} implement green",
+                       acceptance=f"(sleep 3; touch '{marker}') & wait")
+        time.sleep(3)
+        self.assertFalse(marker.exists())
 
     def test_fails_a_check_pending_past_the_timeout(self):
         """A CI check still pending after the timeout fails."""
@@ -1035,32 +1213,32 @@ class CommandLineTests(unittest.TestCase):
     def test_run_done_returns_0(self):
         """A done run returns 0."""
         self.w.red_branch()
-        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 0)
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[0], 0)
 
     def test_run_done_prints_status_and_pr(self):
         """A done run prints its status and PR URL."""
         self.w.red_branch()
-        _, out = self.main("run", "7", BRANCH, "major")
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
         self.assertEqual((self.line(out, "Status"), self.line(out, "PR")), ("done", PR_URL))
 
     def test_run_done_prints_the_report(self):
         """A done run prints pr-ticket's report verbatim."""
         self.w.red_branch()
-        self.assertIn(REPORT, self.main("run", "7", BRANCH, "major")[1])
+        self.assertIn(REPORT, self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[1])
 
     def test_run_halt_returns_3(self):
         """A halted run returns 3."""
         self.w.red_branch()
         self.w.script("implement-ticket", {"result": "halt", "commits": [], "step": "4. Green loop",
                                            "point": "the stub can't express it"})
-        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 3)
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[0], 3)
 
     def test_run_halt_prints_what_a_restart_needs(self):
         """A halted run prints the station, step and model a restart needs."""
         self.w.red_branch()
         self.w.script("implement-ticket", {"result": "halt", "commits": [], "step": "4. Green loop",
                                            "point": "the stub can't express it"})
-        _, out = self.main("run", "7", BRANCH, "major")
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
         self.assertEqual([self.line(out, k) for k in ("Status", "Station", "Step", "Point", "Model")],
                          ["halt", "implement-ticket", "4. Green loop", "the stub can't express it", "sonnet"])
 
@@ -1073,7 +1251,7 @@ class CommandLineTests(unittest.TestCase):
     def test_run_stop_returns_1(self):
         """A run that can't start returns 1."""
         self.w.branch()
-        self.assertEqual(self.main("run", "7", BRANCH, "major")[0], 1)
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[0], 1)
 
     def test_answer_without_resume_returns_2(self):
         """`--answer` without `--resume` returns 2."""
@@ -1103,7 +1281,8 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
-        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+        self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                  "--resume", "refactor-ticket", "5. Records", "opus",
                   "--answer", "keep the helper", "--answer", "drop the cache")
         first = self.w.claude_calls()[0]
         self.assertEqual((first["station"], first["model"]), ("refactor-ticket", "opus"))
@@ -1113,10 +1292,79 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
-        self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+        self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                  "--resume", "refactor-ticket", "5. Records", "opus",
                   "--answer", "keep the helper", "--answer", "drop the cache")
         prompt = self.w.claude_calls()[0]["prompt"]
         self.assertLess(prompt.index("keep the helper"), prompt.index("drop the cache"))
+
+    def test_major_without_acceptance_returns_2_and_starts_nothing(self):
+        """A major run without `--acceptance` returns 2 and starts no station."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
+    def test_medium_without_acceptance_returns_2(self):
+        """A medium run without `--acceptance` returns 2."""
+        self.w.red_branch()
+        self.assertEqual(self.main("run", "7", BRANCH, "medium")[0], 2)
+
+    def test_missing_acceptance_prints_usage(self):
+        """A major run without `--acceptance` prints usage to stderr."""
+        self.w.red_branch()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            orc.main(["run", "7", BRANCH, "major"])
+        self.assertIn("--acceptance <command>", err.getvalue())
+
+    def test_empty_acceptance_returns_2(self):
+        """An empty `--acceptance` command returns 2."""
+        self.w.red_branch()
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "")[0], 2)
+
+    def test_blank_acceptance_returns_2(self):
+        """A whitespace-only `--acceptance` command returns 2 and starts nothing."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--acceptance", "   ")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
+    def test_minor_with_acceptance_returns_2_and_starts_nothing(self):
+        """A minor run given `--acceptance` returns 2 and starts no station."""
+        self.w.branch()
+        code, _ = self.main("run", "7", BRANCH, "minor", "--acceptance", "exit 0")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
+    def test_repeated_acceptance_returns_2(self):
+        """`--acceptance` given twice returns 2."""
+        self.w.red_branch()
+        self.assertEqual(self.main("run", "7", BRANCH, "major",
+                                   "--acceptance", "exit 0", "--acceptance", "exit 0")[0], 2)
+
+    def test_acceptance_reaches_validation(self):
+        """The `--acceptance` command judges implement-ticket, so a failing one halts the run."""
+        self.w.red_branch()
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "exit 1")[0], 3)
+
+    def test_acceptance_may_follow_resume(self):
+        """`--acceptance` after `--resume` and `--answer` is accepted."""
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
+                            "--answer", "keep it", "--acceptance", "exit 0")
+        self.assertEqual(code, 0)
+
+    def test_acceptance_without_a_command_returns_2(self):
+        """`--acceptance` as the last argument returns 2."""
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance")[0], 2)
+
+    def test_run_with_a_non_numeric_issue_returns_2(self):
+        """`run` with an issue that isn't a number returns 2."""
+        self.assertEqual(self.main("run", "widgets", BRANCH, "major")[0], 2)
+
+    def test_unknown_subcommand_returns_2(self):
+        """A subcommand other than gate or run returns 2."""
+        self.assertEqual(self.main("walk")[0], 2)
 
 
 if __name__ == "__main__":
