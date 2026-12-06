@@ -339,7 +339,12 @@ function scanDecisions(body: string): (Decision & { at: number })[] {
  */
 export function tickDecision(body: string, decision: Decision, isTicked: boolean): string | undefined {
   const hit = scanDecisions(body).find(d => d.station === decision.station && d.text === decision.text)
-  return hit && body.slice(0, hit.at) + (isTicked ? 'x' : ' ') + body.slice(hit.at + 1)
+  return hit && body.slice(0, hit.at) + boxMark(isTicked) + body.slice(hit.at + 1)
+}
+
+/** The character inside a checkbox's `[ ]`: `x` when ticked, else a space. */
+function boxMark(isTicked: boolean): string {
+  return isTicked ? 'x' : ' '
 }
 
 /** The ticket the pane shows, and the two notes that can sit above it. */
@@ -573,16 +578,16 @@ export function DecisionsView(
 ): RenderElement | undefined {
   if (decisions.length === 0) return undefined
   const { Box, Text, Button } = elements
-  const ordered = [...decisions.filter(d => !d.isTicked), ...decisions.filter(d => d.isTicked)]
-  const count = decisions.filter(d => d.isTicked).length
+  const ticked = decisions.filter(d => d.isTicked)
+  const ordered = [...decisions.filter(d => !d.isTicked), ...ticked]
   return (
     <Box flexDirection="column">
       <Text> </Text>
-      <Text>{`Decisions  ${count} of ${decisions.length} ticked`}</Text>
+      <Text>{`Decisions  ${ticked.length} of ${decisions.length} ticked`}</Text>
       {ordered.map((d, i) => {
-        const label = `[${d.isTicked ? 'x' : ' '}] ${d.station}: ${d.text}`
+        const label = `[${boxMark(d.isTicked)}] ${d.station}: ${d.text}`
         return (
-          <Button key={label} hotkey={i < 9 ? String(i + 1) : undefined} onPress={() => onPress(d)}>
+          <Button key={label} hotkey={i < HOTKEY_COUNT ? String(i + 1) : undefined} onPress={() => onPress(d)}>
             {label}
           </Button>
         )
@@ -590,6 +595,9 @@ export function DecisionsView(
     </Box>
   )
 }
+
+/** How many checklist buttons carry a digit hotkey, `1` up to this. */
+const HOTKEY_COUNT = 9
 
 /** The toast for a tick or untick that didn't land on GitHub, shown with `$.ui.toast`. */
 export const TICK_FAILED_TOAST = "Couldn't save that to GitHub. The box is as it was."
@@ -723,8 +731,14 @@ function checksOf(rollup: Check[]): TicketPr['checks'] {
   return rollup.some(isFailed) ? 'failing' : 'passing'
 }
 
-/** The ticket PR, undefined when `gh` fails, which is also how it answers when there is none. */
-async function readPr($: Engine): Promise<{ pr: TicketPr; decisions: Pane['decisions'] | null } | undefined> {
+/** The first line of the ticket PR's decisions comment, per ADR-0019. */
+const DECISIONS_HEADING = '## Decisions'
+
+/**
+ * The ticket PR and its decisions comment, undefined when `gh` fails, which is also how it answers when there is none.
+ * `decisions` is undefined when the PR has no decisions comment.
+ */
+async function readPr($: Engine): Promise<{ pr: TicketPr; decisions: Pane['decisions'] } | undefined> {
   const ran = await $.process
     .run(['gh', 'pr', 'view', '--json', 'url,statusCheckRollup,comments'])
     .catch(() => undefined)
@@ -733,11 +747,11 @@ async function readPr($: Engine): Promise<{ pr: TicketPr; decisions: Pane['decis
     const { url, statusCheckRollup, comments } = JSON.parse(ran.stdout)
     const all: { body?: string; url?: string }[] = comments ?? []
     const heads = all.map(c => String(c?.body ?? '').split('\n')[0].trim())
-    const at = heads.indexOf('## Decisions')
+    const at = heads.indexOf(DECISIONS_HEADING)
     const id = at < 0 ? undefined : Number(/#issuecomment-(\d+)/.exec(String(all[at].url))?.[1])
     return {
       pr: { url: String(url), checks: checksOf(statusCheckRollup ?? []), commentHeads: heads },
-      decisions: id ? { id, list: readDecisions(String(all[at].body)) } : null,
+      decisions: id ? { id, list: readDecisions(String(all[at].body)) } : undefined,
     }
   } catch {
     return undefined
@@ -752,10 +766,7 @@ async function readTicketProgress($: Engine, pane: Pane, branch: string | undefi
   const isOwnBranch = findTicket(undefined, branch) === pane.shown!.number
   const [log, pr] = await Promise.all([isOwnBranch ? readSubjects($) : undefined, isOwnBranch ? readPr($) : undefined])
   if (log) [pane.subjects, pane.newestCommitAt] = [log.subjects, log.newestAt]
-  if (pr) {
-    pane.pr = pr.pr
-    pane.decisions = pr.decisions ?? undefined
-  }
+  if (pr) [pane.pr, pane.decisions] = [pr.pr, pr.decisions]
   if (pane.run?.kind === 'by-hand' && marks(pane, pane.run.station) > (pane.marksAtStart ?? 0)) pane.run = undefined
 }
 
@@ -835,8 +846,13 @@ function stop(pane: Pane): void {
   forget(pane)
 }
 
+/** The comment body in a `gh api` comment answer, empty when it has none. Throws on output that isn't JSON. */
+function commentBody(stdout: string): string {
+  return String(JSON.parse(stdout).body ?? '')
+}
+
 /** Flips one checkbox on GitHub: fresh read, set, write, then shows what GitHub saved. A failure toasts and changes nothing shown. */
-async function press($: Engine, pane: Pane, decision: Decision): Promise<void> {
+async function tickOnGitHub($: Engine, pane: Pane, decision: Decision): Promise<void> {
   const id = pane.decisions?.id
   const fail = () => void $.ui.toast(TICK_FAILED_TOAST)
   if (id === undefined) return fail()
@@ -844,11 +860,11 @@ async function press($: Engine, pane: Pane, decision: Decision): Promise<void> {
   try {
     const read = await $.process.run(['gh', 'api', path])
     if (read.exitCode !== 0) return fail()
-    const next = tickDecision(String(JSON.parse(read.stdout).body ?? ''), decision, !decision.isTicked)
+    const next = tickDecision(commentBody(read.stdout), decision, !decision.isTicked)
     if (next === undefined) return fail()
     const wrote = await $.process.run(['gh', 'api', '-X', 'PATCH', path, '-f', `body=${next}`])
     if (wrote.exitCode !== 0) return fail()
-    pane.decisions = { id, list: readDecisions(String(JSON.parse(wrote.stdout).body ?? '')) }
+    pane.decisions = { id, list: readDecisions(commentBody(wrote.stdout)) }
     await invalidate($)
   } catch {
     fail()
@@ -870,7 +886,7 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
   return (
     <Box flexDirection="column">
       {view === 'progress' ? ProgressView(elements, pane.shown!, progress, now) : TicketView(elements, pane.shown!)}
-      {view === 'progress' && DecisionsView(elements, pane.decisions?.list ?? [], d => void press($, pane, d))}
+      {view === 'progress' && DecisionsView(elements, pane.decisions?.list ?? [], d => void tickOnGitHub($, pane, d))}
       <Button key={label} hotkey={FLIP_KEY} onPress={flip}>
         {label}
       </Button>
