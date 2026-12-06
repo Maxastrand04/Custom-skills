@@ -112,10 +112,13 @@ export type TicketPr = {
  * - `by-hand`: this session started `station` through its skill, and no
  *   commit or note for it has landed since. The trigger watcher drops it
  *   when one lands.
+ * `startedAt` is when this session started the run, in `$.clock.now()`'s
+ * milliseconds: the Bash call's result for an orchestrator, the skill's
+ * prompt for a by-hand run.
  */
 export type SessionRun =
-  | { kind: 'orchestrator'; isAlive: boolean }
-  | { kind: 'by-hand'; station: string }
+  | { kind: 'orchestrator'; isAlive: boolean; startedAt: number }
+  | { kind: 'by-hand'; station: string; startedAt: number }
 
 /** One poll's reading, everything `readProgress` works from. */
 export type ProgressInput = {
@@ -125,6 +128,11 @@ export type ProgressInput = {
   level?: Level
   /** The subject of every commit on the branch and not on its base, newest first. */
   subjects: readonly string[]
+  /**
+   * When the newest of those commits was committed, in milliseconds since the
+   * epoch; undefined when the branch has no commits of its own.
+   */
+  newestCommitAt?: number
   /** The ticket PR; undefined when none exists. */
   pr?: TicketPr
   run?: SessionRun
@@ -132,10 +140,22 @@ export type ProgressInput = {
 
 /** The progress view's content, as `readProgress` works it out. */
 export type Progress = {
-  /** Every station on the route, in route order. With no level, only the stations finished, in the order their first commit or note landed. */
-  stations: readonly { name: string; state: StationState }[]
+  /**
+   * Every station on the route, in route order. With no level, only the stations finished, in the order their first commit or note landed.
+   * `since` is when the station's timer counts from, in milliseconds since the
+   * epoch, set only on a `running` or `waiting on CI` station:
+   * - `running`: the later of `newestCommitAt` and the run's `startedAt`.
+   * - `waiting on CI`: `newestCommitAt`.
+   * Undefined on both when `newestCommitAt` is, so a branch with no commits of
+   * its own shows no timer.
+   */
+  stations: readonly { name: string; state: StationState; since?: number }[]
   /** The ticket PR's URL; undefined when none exists. */
   prUrl?: string
+  /** The ticket PR's `checks`, as `TicketPr` gives them; undefined with no PR or no checks. */
+  checks?: TicketPr['checks']
+  /** The newest commit's subject, `subjects[0]` as is; undefined when the branch has no commits of its own. */
+  newestSubject?: string
   /** True when the ticket has no effort label. */
   isLabelMissing: boolean
   /** True when the session's orchestrator run exited with anything but 0. */
@@ -296,31 +316,72 @@ export function TicketView(
 }
 
 /**
+ * The timer text: how long a station has run, as its row shows it.
+ *
+ * Under an hour, `<m>m <ss>s`, seconds always two digits: `0m 42s`, `4m 05s`,
+ * `59m 59s`. From an hour, `<h>h <mm>m`, minutes always two digits and the
+ * seconds dropped: `1h 03m`, `27h 00m`. Partial seconds round down. A negative
+ * `ms`, a commit stamped ahead of this machine's clock, reads as `0m 00s`.
+ *
+ * Pure: it reads nothing and raises nothing.
+ *
+ * @param ms the time run, in milliseconds
+ * @returns the timer text
+ */
+export function formatElapsed(ms: number): string {
+  throw new Error('not implemented')
+}
+
+/**
  * The progress view: the pane's body while it shows progress, drawn with
  * the surface's own elements, the pane's title still `Ticket #<number>`.
  *
- * Top to bottom, every line only when it applies:
- * 1. `Couldn't reach GitHub. Showing the last copy.`, when `ticket.isUnreachable`.
- * 2. `Off its branch: on <offBranch>.`, when `ticket.offBranch` is set.
+ * Top to bottom, every line only when it applies. Every colour and symbol
+ * comes from `SETTINGS`, per ADR-0020:
+ * 1. `Couldn't reach GitHub. Showing the last copy.`, when
+ *    `ticket.isUnreachable`, in `warning`.
+ * 2. `Off its branch: on <offBranch>.`, when `ticket.offBranch` is set, in `warning`.
  * 3. The ticket's title, bold, in a `Text`.
  * 4. `No effort label, so only finished stations show.`, when
- *    `progress.isLabelMissing`.
- * 5. `The orchestrator stopped.`, when `progress.hasOrchestratorStopped`.
- * 6. One `Text` per station, in `progress.stations` order, reading
- *    `<station>  <state>`, dim when `not started`.
- * 7. A `Link` to `progress.prUrl` labelled `PR`, when it is set.
+ *    `progress.isLabelMissing`, in `warning`.
+ * 5. `The orchestrator stopped.`, when `progress.hasOrchestratorStopped`, in `stopped`.
+ * 6. The header, when `ticket.level` is set: one row of `Text`s reading
+ *    `<level>  <bar>  <n> of <total>`, the count `<n> of <total>` a `Text` of its own. `total` counts
+ *    `progress.stations`; `n` counts those `done`, `waiting on CI` or
+ *    `failed`. The bar has one `Text` per station in route order, holding
+ *    only its cell: `█` in its state's colour when one of those three,
+ *    `░` in `running` when `running`, else `░` dim.
+ * 7. One `Text` per station, in `progress.stations` order, reading `<symbol> <station>  <state>`, the name padded with spaces to
+ *    the longest name in `progress.stations`, then `  <timer>` when `since`
+ *    is set, the timer `formatElapsed(now - since)`. The symbol comes from
+ *    `SETTINGS.symbols`: `done` for `done`, `failed` for `failed`, `idle` for
+ *    `next` and `not started`, and for `running` and `waiting on CI` the
+ *    `spinner` frame at index `floor(now / 1000)` modulo its length, so it
+ *    turns once a second.
+ *    The row is in its state's colour; `not started` has none and is dim.
+ * 8. The PR row, when `progress.prUrl` is set: a `Link` to it
+ *    labelled `PR`, then a `Text` reading `checks running` in `waiting`,
+ *    `checks passing` in `done` or `checks failing` in `failed`, as
+ *    `progress.checks` is `pending`, `passing` or `failing`; nothing after
+ *    the link when it is undefined.
+ * 9. `progress.newestSubject`, dim, when it is set.
+ * The header, the stations and the rows from 8 on each start after one
+ * empty row.
  *
  * It draws the same on every surface, reads nothing and raises nothing.
  *
  * @param elements the surface's elements, as `$.ui.resolve(e)` returns them
  * @param ticket the ticket the pane shows
  * @param progress what `readProgress` gave for it
+ * @param now the time to draw at, in milliseconds since the epoch, as
+ *   `$.clock.now()` resolves it; the timers and the spinner read it
  * @returns the pane's body
  */
 export function ProgressView(
   elements: Elements[RenderSurface],
   ticket: ShownTicket,
   progress: Progress,
+  now: number,
 ): RenderElement {
   const { Box, Text, Link } = elements
   return (
@@ -606,10 +667,14 @@ function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane):
  * ticket and adds a line saying GitHub couldn't be reached.
  *
  * Progress. On the same 5-second tick, on the shown ticket's own branch, it
- * reads the subjects of the branch's commits not on its base, and the ticket PR with
+ * reads the subjects of the branch's commits not on its base, with the newest
+ * one's committer time as `newestCommitAt`, and the ticket PR with
  * `gh pr view --json url,statusCheckRollup,comments`, and passes them to
  * `readProgress` with the shown ticket's number and level and the session's
- * run. A read that fails keeps the last progress. The pane draws
+ * run. A read that fails keeps the last progress. While the pane is open it
+ * also redraws every second on `$.clock`, drawing `ProgressView` at
+ * `$.clock.now()`, so timers count and spinners turn between reads; it reads
+ * nothing new on that tick. The pane draws
  * `TicketView` until `hasStarted` first turns true for the shown ticket, then
  * switches to `ProgressView` once; it opens a ticket already started on
  * `ProgressView`. Below either body sits one `Button` with hotkey FLIP_KEY,
@@ -620,12 +685,14 @@ function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: Pane):
  * The session's run, for the shown ticket only:
  * - A Bash call whose command runs `orchestrator.py run <n>` with
  *   `run_in_background` sets `{ kind: 'orchestrator', isAlive: true }` once
- *   its result gives a background task id. The task's notification, a
+ *   its result gives a background task id, `startedAt` the `$.clock.now()`
+ *   of that result. The task's notification, a
  *   `prompt.submit` with origin `task-notification` naming that id in a
  *   `<task-id>` tag, ends it: `exit code 0` in its text clears the run, any
  *   other code sets `isAlive: false`. A foreground run is not watched.
  * - `skill.prompt` for a station on any route in ROUTES, with an argument
- *   `findTicket` reads as the shown ticket, sets `{ kind: 'by-hand', station }`.
+ *   `findTicket` reads as the shown ticket, sets `{ kind: 'by-hand', station }`,
+ *   `startedAt` the `$.clock.now()` of that prompt.
  *   A tick that finds a commit or note for that station it didn't find when
  *   the skill started clears it.
  * A newer run replaces an older one.
