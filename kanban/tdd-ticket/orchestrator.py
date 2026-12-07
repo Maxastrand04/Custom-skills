@@ -188,6 +188,8 @@ def _conflicting_files(base, branch):
         return ""
     merge = github.git("merge-tree", "--write-tree", "--name-only", "--no-messages",
                        f"origin/{base}", branch)
+    if merge.returncode != 1:
+        return ""
     return "\n".join(merge.stdout.splitlines()[1:])
 
 
