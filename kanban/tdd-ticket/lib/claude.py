@@ -124,9 +124,14 @@ class Claude:
           tool denied by a rule in `DISALLOWED_TOOLS`, such as `rm`, is not
           a halt, since those rules steer a station to the allowed form.
         """
+        named = (rule.partition("(")[0] for rule in permissions.ALLOWED_TOOLS)
+        tools = ",".join(dict.fromkeys((*named, "Read", "Glob", "Grep")))
+        guidance = permissions.guidance(permissions.ALLOWED_TOOLS, permissions.DISALLOWED_TOOLS)
         try:
             proc = subprocess.run(
                 ["claude", "-p", "--model", model, "--max-budget-usd", self._budget,
+                 "--tools", tools, "--strict-mcp-config",
+                 "--append-system-prompt", guidance,
                  *(arg for folder in permissions.ADDED_DIRS for arg in ("--add-dir", folder)),
                  "--allowedTools", *permissions.ALLOWED_TOOLS,
                  "--disallowedTools", *permissions.DISALLOWED_TOOLS,

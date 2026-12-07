@@ -97,4 +97,42 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS):
     Raises ValueError naming the rule when a deny rule's allowed form is
     empty.
     """
-    raise NotImplementedError
+    tools, commands, reads, folders = [], [], [], {}
+    for rule in allowed:
+        name, bracket, body = rule.partition("(")
+        body = body[:-1]
+        if not bracket:
+            tools.append(name)
+        elif name == "Bash":
+            commands.append(body.removesuffix(":*"))
+        elif name == "Read":
+            reads.append(body)
+        else:
+            folder = body.removesuffix("/**").replace("//", "/", 1)
+            folders.setdefault("the project" if folder == "." else folder, []).append(name)
+
+    lines = [
+        "Nobody can approve a request in this session. Use only what is listed here.",
+        "Run every command from the project root, one command per call. Never `cd` into a subfolder.",
+        "Read files with the file tools (Read, Glob, Grep), not with shell commands.",
+    ]
+
+    def section(title, items):
+        if items:
+            lines.extend(["", title, *(f"- {item}" for item in dict.fromkeys(items))])
+
+    section("Tools you may use:", tools)
+    section("Bash commands you may run, with any arguments after them. A `*` stands for any text:",
+            [f"`{command}`" for command in commands])
+    section("Files you may read:", reads)
+    section("Folders you may change:",
+            [f"{folder}, with {' and '.join(dict.fromkeys(names))}" for folder, names in folders.items()])
+
+    denied = []
+    for rule, instead in disallowed.items():
+        if not instead:
+            raise ValueError(f"deny rule {rule} has no allowed form")
+        name, bracket, body = rule.partition("(")
+        denied.append(f"`{body[:-1].removesuffix(':*') if bracket else name}`: use {instead}")
+    section("Denied, each with what to use instead:", denied)
+    return "\n".join(lines)
