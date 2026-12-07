@@ -1,7 +1,7 @@
 """The tdd-ticket orchestrator: a fixed sequence of headless station runs.
 
-`tdd-ticket` runs `gate` before any model work, runs the architect grill with
-the user, then runs `run` in the background and relays whatever it ends on.
+`tdd-ticket` runs `gate` before any model work, then `setup`, runs the architect
+grill with the user, then runs `run` in the background and relays whatever it ends on.
 Nothing here answers a halt. See ADR-0014, ADR-0015 and ADR-0016.
 """
 
@@ -29,7 +29,12 @@ _ROUTES = {
     "major": _GRILLED_ROUTE,
     "minor": ["execute-ticket", "review-diff", "pr-ticket"],
 }
+# The ticket PR's draft body and decisions comment, as `ticket-pr.md` words them.
+_DRAFT_NOTE = ("> *Draft. Development history for this ticket collects in the comments below. "
+               "The description is rewritten when the branch is ready.*")
+_DECISIONS_HEADING = "## Decisions"
 _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
+          "       orchestrator.py setup <issue> <branch>\n"
           "       orchestrator.py run <issue> <branch> <level> [--acceptance <command>] "
           "[--resume <station> <step> <harness> <model>] [--answer <text>]...")
 
@@ -193,6 +198,15 @@ def _conflicting_files(base, branch):
     if merge.returncode != _MERGE_TREE_CONFLICT_EXIT:
         return ""
     return "\n".join(merge.stdout.splitlines()[1:])
+
+
+def _checked(tool, *args):
+    """The stdout of `github.git` or `github.gh`. Raises RuntimeError naming the failed command."""
+    proc = tool(*args)
+    if proc.returncode:
+        command = f"gh {args[0]} {args[1]}" if tool is github.gh else f"git {args[0]}"
+        raise RuntimeError(f"{command} failed: {github.first_line(proc.stderr)}")
+    return proc.stdout
 
 
 def _usage():
@@ -374,7 +388,44 @@ def setup(issue: int, branch: str) -> str | None:
     `gh pr create failed: HTTP 401: Bad credentials`, and does nothing after
     the failure. Pieces made before it stay for the retry to reuse.
     """
-    raise NotImplementedError
+    try:
+        _set_up(issue, branch)
+    except RuntimeError as error:
+        return str(error)
+    return None
+
+
+def _set_up(issue, branch):
+    """`setup`'s steps. Raises RuntimeError with the line `setup` returns."""
+    default = github.default_branch()
+    # Pruned, so a branch deleted on origin isn't mistaken for one still there.
+    _checked(github.git, "fetch", "-q", "--prune", "origin")
+    exists = not github.git("rev-parse", "--verify", "-q", f"origin/{branch}").returncode
+    parent = f"origin/{branch}" if exists else f"origin/{default}"
+    start = f"chore: #{issue} start"
+    if start not in _checked(github.git, "log", "--format=%s", f"origin/{default}..{parent}").splitlines():
+        # commit-tree builds the empty commit without a checkout.
+        commit = _checked(github.git, "commit-tree", f"{parent}^{{tree}}", "-p", parent,
+                          "-m", start, "-m", f"Issue: #{issue}").strip()
+        _checked(github.git, "push", "-q", "origin", f"{commit}:refs/heads/{branch}")
+
+    ticket = json.loads(_checked(github.gh, "issue", "view", str(issue), "--json", "title,comments"))
+    prs = json.loads(_checked(github.gh, "pr", "list", "--head", branch,
+                              "--state", "open", "--json", "number,url"))
+    if prs:
+        url = prs[0]["url"]
+    else:
+        url = _checked(github.gh, "pr", "create", "--draft", "--head", branch, "--base", default,
+                       "--title", ticket["title"],
+                       "--body", f"{_DRAFT_NOTE}\n\nCloses #{issue}\n").strip().splitlines()[-1]
+
+    link = f"Ticket PR: {url}"
+    if not any(c["body"].strip() == link for c in ticket["comments"]):
+        _checked(github.gh, "issue", "comment", str(issue), "--body", link)
+
+    comments = json.loads(_checked(github.gh, "pr", "view", url, "--json", "comments"))["comments"]
+    if not any(c["body"].splitlines()[:1] == [_DECISIONS_HEADING] for c in comments):
+        _checked(github.gh, "pr", "comment", url, "--body", _DECISIONS_HEADING)
 
 
 @dataclass(frozen=True)
@@ -754,6 +805,12 @@ def main(argv: list[str]) -> int:
             print(found.stop)
             return 1
         print(f"{found.level} {found.branch}")
+        return 0
+    if argv[:1] == ["setup"] and len(argv) == 3 and argv[1].isdecimal():
+        failure = setup(int(argv[1]), argv[2])
+        if failure:
+            print(failure)
+            return 1
         return 0
     if argv[:1] == ["run"] and len(argv) >= 4:
         return _run_command(argv[1:])
