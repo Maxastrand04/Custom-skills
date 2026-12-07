@@ -38,6 +38,7 @@ ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
 # How long, and how often, an UNKNOWN mergeable state is read again.
 MERGEABLE_TIMEOUT_SECONDS = 60
 MERGEABLE_POLL_SECONDS = 10
+_MERGE_TREE_CONFLICT_EXIT = 1
 
 # Per station: (leg words it must write, leg words it may write).
 _STATION_LEGS = {
@@ -181,6 +182,17 @@ def _conflicting_base(branch):
         if state != "UNKNOWN" or time.monotonic() >= deadline:
             return pr["baseRefName"] if state == "CONFLICTING" else None
         time.sleep(MERGEABLE_POLL_SECONDS)
+
+
+def _conflicting_files(base, branch):
+    """Conflicting paths between origin's base and branch, or empty evidence on failure."""
+    if github.git("fetch", "origin", base).returncode:
+        return ""
+    merge = github.git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                       f"origin/{base}", branch)
+    if merge.returncode != _MERGE_TREE_CONFLICT_EXIT:
+        return ""
+    return "\n".join(merge.stdout.splitlines()[1:])
 
 
 def _usage():
@@ -408,10 +420,12 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     A station's own halt is a hard stop and ends the run as a "halt" naming
     the harness and model it ran on, except on the minor route, where an
     `execute-ticket` halt ends it as "not minor" unless its Point is
-    `tool denied`. A head commit with no CI
-    checks ends it as a "halt" without a retry. Its `point` is
-    `the ticket PR conflicts with <base>` when the PR's `mergeable` state is
-    CONFLICTING, reading an UNKNOWN state again for up to one minute.
+    `tool denied`. A head commit with no CI checks ends it as a "halt"
+    without a retry. When the PR's `mergeable` state is CONFLICTING, reading
+    an UNKNOWN state again for up to one minute, its `point` is
+    `the ticket PR conflicts with <base>` and its `evidence` lists the
+    conflicting file paths, one per line, or is empty when they cannot be
+    computed.
 
     A HarnessHalt from the harness ends the run as a "halt" without a retry
     or validation, naming the station and the harness and model that raised
@@ -518,7 +532,8 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
             if verdict.no_checks:
                 base = _conflicting_base(branch)
                 if base:
-                    return _halt(station, runner, f"the ticket PR conflicts with {base}")
+                    return _halt(station, runner, f"the ticket PR conflicts with {base}",
+                                 evidence=_conflicting_files(base, branch))
                 return _halt(station, runner, "the ticket PR's head commit has no CI checks")
             if not verdict.failures:
                 break
