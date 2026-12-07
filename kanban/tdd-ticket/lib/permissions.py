@@ -71,6 +71,20 @@ DISALLOWED_TOOLS = {
 }
 
 
+def parse_rule(rule):
+    """A rule's tool name and bracketed body, such as `("Bash", "git status:*")`
+    for `Bash(git status:*)`. The body is None for a rule that names a tool
+    alone, such as `Skill`."""
+    name, bracket, body = rule.partition("(")
+    return name, body[:-1] if bracket else None
+
+
+def rule_folder(body):
+    """The folder a path rule's body covers: `.` for `./**`, the project,
+    and the absolute `/tmp` for `//tmp/**`."""
+    return body.removesuffix("/**").replace("//", "/", 1)
+
+
 def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS):
     """The text a Claude station session gets before its prompt, telling it
     what it may run.
@@ -99,16 +113,15 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS):
     """
     tools, commands, reads, folders = [], [], [], {}
     for rule in allowed:
-        name, bracket, body = rule.partition("(")
-        body = body[:-1]
-        if not bracket:
+        name, body = parse_rule(rule)
+        if body is None:
             tools.append(name)
         elif name == "Bash":
             commands.append(body.removesuffix(":*"))
         elif name == "Read":
             reads.append(body)
         else:
-            folder = body.removesuffix("/**").replace("//", "/", 1)
+            folder = rule_folder(body)
             folders.setdefault("the project" if folder == "." else folder, []).append(name)
 
     lines = [
@@ -132,7 +145,7 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS):
     for rule, instead in disallowed.items():
         if not instead:
             raise ValueError(f"deny rule {rule} has no allowed form")
-        name, bracket, body = rule.partition("(")
-        denied.append(f"`{body[:-1].removesuffix(':*') if bracket else name}`: use {instead}")
+        name, body = parse_rule(rule)
+        denied.append(f"`{name if body is None else body.removesuffix(':*')}`: use {instead}")
     section("Denied, each with what to use instead:", denied)
     return "\n".join(lines)
