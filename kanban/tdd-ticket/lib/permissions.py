@@ -45,6 +45,8 @@ ALLOWED_TOOLS = (
     "Bash(gh pr comment:*)", "Bash(gh pr edit:*)", "Bash(gh pr ready:*)",
     "Bash(gh pr reopen:*)", "Bash(gh repo view:*)",
     "Bash(gh api -X GET repos/*/*/issues/*/comments *)",
+    # The same read without -X GET, the form stations write. A body flag would post a comment, as `gh pr comment` can.
+    "Bash(gh api repos/*/*/issues/*/comments*)",
     "Bash(gh api -X PATCH repos/*/*/issues/comments/* *)",
     # Common test runners.
     "Bash(python3 -m unittest:*)", "Bash(python3 -m pytest:*)", "Bash(pytest:*)",
