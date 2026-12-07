@@ -23,7 +23,8 @@ def added_dirs(skills="~/.claude/skills"):
     return (skills, *(os.path.realpath(p) for p in links if os.path.islink(p)))
 
 
-ADDED_DIRS = added_dirs()
+# /tmp is a station's scratch space: comment bodies, checkouts of older commits.
+ADDED_DIRS = (*added_dirs(), "/tmp")
 
 ALLOWED_TOOLS = (
     # Skills and pr-ticket's fresh subagent.
@@ -45,6 +46,8 @@ ALLOWED_TOOLS = (
     "Bash(gh pr comment:*)", "Bash(gh pr edit:*)", "Bash(gh pr ready:*)",
     "Bash(gh pr reopen:*)", "Bash(gh repo view:*)",
     "Bash(gh api -X GET repos/*/*/issues/*/comments *)",
+    # The same read without -X GET, the form stations write. A body flag would post a comment, as `gh pr comment` can.
+    "Bash(gh api repos/*/*/issues/*/comments*)",
     "Bash(gh api -X PATCH repos/*/*/issues/comments/* *)",
     # Common test runners.
     "Bash(python3 -m unittest:*)", "Bash(python3 -m pytest:*)", "Bash(pytest:*)",

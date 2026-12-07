@@ -1,0 +1,81 @@
+{
+  "harnesses": {
+    "claude": {
+      "budget_usd": 5
+    }
+  },
+  "routes": {
+    "minor": {
+      "execute-ticket": {
+        "harness": "claude",
+        "model": "sonnet",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      },
+      "review-diff": {
+        "harness": "claude",
+        "model": "opus",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      },
+      "pr-ticket": {
+        "harness": "claude",
+        "model": "sonnet",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      }
+    },
+    "medium": {
+      "implement-ticket": {
+        "harness": "claude",
+        "model": "sonnet",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      },
+      "refactor-ticket": {
+        "harness": "claude",
+        "model": "opus",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      },
+      "unit-test-ticket": {
+        "harness": "claude",
+        "model": "sonnet",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      },
+      "pr-ticket": {
+        "harness": "claude",
+        "model": "sonnet",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      }
+    },
+    "major": {
+      "implement-ticket": {
+        "harness": "claude",
+        "model": "sonnet",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      },
+      "refactor-ticket": {
+        "harness": "claude",
+        "model": "opus",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      },
+      "unit-test-ticket": {
+        "harness": "claude",
+        "model": "sonnet",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      },
+      "pr-ticket": {
+        "harness": "claude",
+        "model": "sonnet",
+        "rerun_harness": "claude",
+        "rerun_model": "opus"
+      }
+    }
+  }
+}

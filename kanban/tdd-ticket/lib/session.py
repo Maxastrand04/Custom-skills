@@ -1,30 +1,11 @@
-"""One headless station session: its prompt, the `claude -p` run, and the result block it ends with."""
+"""One headless station session: its prompt and the result block it ends with."""
 
-import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
-from lib.permissions import ADDED_DIRS, ALLOWED_TOOLS, DISALLOWED_TOOLS
-
-_BUDGET_USD = "5"
 _PROMPT_FILE = Path(__file__).parent.parent / "subagent-prompt.md"
 _BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Guess", "Options")
-
-
-def run(model, prompt):
-    """One headless station run. Returns its final message, or "" when it crashed or spent its cap."""
-    try:
-        proc = subprocess.run(
-            ["claude", "-p", "--model", model, "--max-budget-usd", _BUDGET_USD,
-             *(arg for folder in ADDED_DIRS for arg in ("--add-dir", folder)),
-             "--allowedTools", *ALLOWED_TOOLS, "--disallowedTools", *DISALLOWED_TOOLS,
-             "--output-format", "json", "--", prompt],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True)
-        return json.loads(proc.stdout).get("result") or ""
-    except (OSError, ValueError, AttributeError):
-        return ""
 
 
 def prompt(station, issue, branch, step, answers):
