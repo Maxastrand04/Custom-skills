@@ -15,20 +15,22 @@ import signal
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple
 
-from lib import github, session
+from lib import github, harness, session
+from lib.harness import HarnessHalt
+from lib.settings import SETTINGS_PATH, SettingsError, load
 
-_GRILLED_ROUTE = [("implement-ticket", "sonnet"), ("refactor-ticket", "opus"),
-                  ("unit-test-ticket", "sonnet"), ("pr-ticket", "sonnet")]
+_GRILLED_ROUTE = ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"]
 _ROUTES = {
     "medium": _GRILLED_ROUTE,
     "major": _GRILLED_ROUTE,
-    "minor": [("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")],
+    "minor": ["execute-ticket", "review-diff", "pr-ticket"],
 }
-_RETRY_MODEL = {"sonnet": "opus", "opus": "opus"}
 _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
           "       orchestrator.py run <issue> <branch> <level> [--acceptance <command>] "
-          "[--resume <station> <step> <model>] [--answer <text>]...")
+          "[--resume <station> <step> <harness> <model>] [--answer <text>]...")
 
 # How long validate lets an acceptance command run before killing it.
 ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
@@ -85,13 +87,34 @@ def _is_test_path(path):
                for pat in ("test_*", "*_test.*", "*.test.*", "*.spec.*"))
 
 
-def _halt(station, model, point, step="", evidence="", options=""):
+class _Runner(NamedTuple):
+    """The harness and model a station runs on."""
+
+    harness: str
+    model: str
+
+
+def _halt(station, runner, point, step="", evidence="", options=""):
+    """A halted Outcome. `runner` is the _Runner a restart runs on."""
     return Outcome(status="halt", station=station, step=step, point=point,
-                   evidence=evidence, options=options, model=model)
+                   evidence=evidence, options=options, harness=runner.harness, model=runner.model)
 
 
-def _block_halt(station, model, block):
-    return _halt(station, model, block["Point"], block["Step"], block["Evidence"], block["Options"])
+def _restart_block(name, limits, settings):
+    """The limits block of a restart's harness `name`: its entry in `limits`
+    when the route names it, else its block in the `settings` file, or {}."""
+    if name in limits:
+        return limits[name]
+    return json.loads(settings.read_text())["harnesses"].get(name, {})
+
+
+def _block_halt(station, runner, block):
+    return _halt(station, runner, block["Point"], block["Step"], block["Evidence"], block["Options"])
+
+
+def _is_not_minor_halt(level, station, block):
+    """True when a minor-route execute-ticket halt means the ticket needs a grill."""
+    return level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied"
 
 
 def _acceptance_failures(branch, command):
@@ -152,9 +175,9 @@ def _run_command(args):
     resume_args, answers, acceptance = None, [], None
     i = 3
     while i < len(args):
-        if args[i] == "--resume" and resume_args is None and i + 3 < len(args):
-            resume_args = args[i + 1:i + 4]
-            i += 4
+        if args[i] == "--resume" and resume_args is None and i + 4 < len(args):
+            resume_args = args[i + 1:i + 5]
+            i += 5
         elif args[i] == "--answer" and i + 1 < len(args):
             answers.append(args[i + 1])
             i += 2
@@ -165,18 +188,19 @@ def _run_command(args):
             return _usage()
     if ((level == "minor" and acceptance is not None)
             or (level in ("medium", "major") and not (acceptance and acceptance.strip()))
-            or (answers and resume_args is None)
-            or (resume_args and (resume_args[0] not in [station for station, _ in _ROUTES.get(level, [])]
-                                 or resume_args[2] not in _RETRY_MODEL))):
+            or (answers and resume_args is None)):
         return _usage()
     resume = None
     if resume_args:
-        resume = Resume(station=resume_args[0], step=resume_args[1], answers=tuple(answers),
-                        model=resume_args[2])
+        station, step, resume_harness, model = resume_args
+        if station not in _ROUTES.get(level, []) or not resume_harness or not model:
+            return _usage()
+        resume = Resume(station=station, step=step, answers=tuple(answers),
+                        harness=resume_harness, model=model)
     outcome = run(issue, branch, level, resume, acceptance)
     rows = [("PR", outcome.pr_url), ("Station", outcome.station), ("Step", outcome.step),
             ("Point", outcome.point), ("Evidence", outcome.evidence),
-            ("Options", outcome.options), ("Model", outcome.model)]
+            ("Options", outcome.options), ("Harness", outcome.harness), ("Model", outcome.model)]
     print(f"{'Status':<10}{outcome.status}")
     for name, value in rows:
         if value:
@@ -288,13 +312,16 @@ class Resume:
     """Where a restarted run picks up, copied from the halt it follows.
 
     `answers` holds every answer the user gave this station in this ticket's
-    run, oldest first. `model` is the model the halt named for the restart.
+    run, oldest first. `harness` and `model` are the harness and model the
+    halt named for the restart, used for this station whatever the settings
+    file now says for it.
     """
 
     station: str
     step: str
     answers: tuple[str, ...]
-    model: str
+    harness: str  # a harness name, such as "claude"
+    model: str  # spelled the way `harness` spells it
 
 
 @dataclass(frozen=True)
@@ -308,7 +335,8 @@ class Outcome:
       `Branch` to `Reviewer`, verbatim, which the wrapper prints as they are.
     - "halt": a station needs the user. `station`, `step`, `point`,
       `evidence` and `options` come from the station's result block, or
-      describe the failed validation. `model` is the model a restart runs on.
+      describe the failed validation. `harness` and `model` are the harness
+      and model a restart runs on.
       The wrapper asks the user, then calls `run` again with a Resume built
       from these fields and the answer.
     - "not minor": `execute-ticket` halted on anything but a denied tool,
@@ -327,33 +355,46 @@ class Outcome:
     point: str = ""
     evidence: str = ""
     options: str = ""
+    harness: str = ""
     model: str = ""
     report: str = ""
 
 
 def run(issue: int, branch: str, level: str, resume: Resume | None = None,
-        acceptance: str | None = None) -> Outcome:
+        acceptance: str | None = None, settings: Path = SETTINGS_PATH) -> Outcome:
     """Run every station after the grill for one ticket, in order, headless.
 
-    `level` picks the route, each station on its own model:
+    `level` picks the route, a fixed order of stations:
 
-    - "medium" and "major": implement-ticket (sonnet), refactor-ticket (opus),
-      unit-test-ticket (sonnet), then pr-ticket (sonnet).
-    - "minor": execute-ticket (sonnet), review-diff (opus), then pr-ticket
-      (sonnet).
+    - "medium" and "major": implement-ticket, refactor-ticket,
+      unit-test-ticket, then pr-ticket.
+    - "minor": execute-ticket, review-diff, then pr-ticket.
 
-    Each station runs as one `claude -p` session on its model, with a spending
-    cap, opening with the station's slash command and the line
-    `Option: orchestrated`. After each station but pr-ticket, `validate`
-    checks the branch. A station that fails validation reruns once, on opus,
-    at the step its result block named. A second failure ends the run as a
-    "halt" whose `model` is opus.
+    Before the first station, and before anything else, the run reads
+    `settings` with `lib.settings.load` for that route. A SettingsError ends
+    it as "stop", its `point` the error's line, before any station starts.
 
-    A station's own halt is a hard stop and ends the run as a "halt" whose
-    `model` is the station's own, except on the minor route, where an
+    Each station runs once through `lib.harness.get` with its setting's
+    harness and that harness's limits, calling `run` with the setting's
+    model and a prompt opening with the station's slash command and the
+    line `Option: orchestrated`. The run never checks which harness it is.
+    After each station but pr-ticket, `validate` checks the branch. A
+    station that fails validation reruns once, on its setting's rerun
+    harness and rerun model, at the step its result block named. A second
+    failure ends the run as a "halt" naming the rerun harness and model.
+
+    A station's own halt is a hard stop and ends the run as a "halt" naming
+    the harness and model it ran on, except on the minor route, where an
     `execute-ticket` halt ends it as "not minor" unless its Point is
     `tool denied`. A head commit with no CI
     checks ends it as a "halt" without a retry.
+
+    A HarnessHalt from the harness ends the run as a "halt" without a retry
+    or validation, naming the station and the harness and model that raised
+    it, with the HarnessHalt's `point` and `evidence`. Its `step` is the
+    step named by the result block in the HarnessHalt's `result`, or the
+    step the station started at when `result` holds no block, as with a
+    rejected model.
 
     On "medium" and "major", with no `resume`, the run first checks that
     `origin/<branch>` ends in this ticket's `architect red` commit, and ends
@@ -368,16 +409,37 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     trusts it.
 
     With `resume`, the run skips the stations before `resume.station`, starts
-    that station at `resume.step` on `resume.model` with every answer in its
-    prompt, and carries on with the rest of the route as normal.
+    that station at `resume.step` on `resume.harness` and `resume.model` with
+    every answer in its prompt, and carries on with the rest of the route as
+    normal. The settings file is still read and checked in full for the
+    route, and its rerun harness and model still apply if the resumed
+    station fails validation. A `resume.harness` no harness piece exists for,
+    or one not installed, ends the run as "stop".
 
     The run posts nothing on GitHub itself and reads no decisions comment. It
-    writes no state file. Never raises for a station's failure; a crash, a
-    missing result block or a spent cap is a failed validation. A failed
-    `gh` call while measuring a branch that doesn't exist yet ends it as "stop".
+    writes no state file and never writes `settings`. Never raises for a
+    station's failure; a crash, a missing result block or a spent cap is a
+    failed validation. A failed `gh` call while measuring a branch that
+    doesn't exist yet ends it as "stop".
     """
     if level not in _ROUTES:
         return Outcome(status="stop", point=f"Unknown level {level!r}. Use minor, medium or major.")
+    route = _ROUTES[level]
+    try:
+        config = load(level, route, settings)
+    except SettingsError as error:
+        return Outcome(status="stop", point=str(error))
+    limits = dict(config.limits)
+    if resume:
+        limits[resume.harness] = _restart_block(resume.harness, limits, settings)
+        try:
+            installed = harness.get(resume.harness, limits[resume.harness]).installed()
+        except KeyError:
+            return Outcome(status="stop", point=f"Unknown harness {resume.harness!r}.")
+        except ValueError as error:
+            return Outcome(status="stop", point=f"{settings}: harness {resume.harness}: {error}")
+        if not installed:
+            return Outcome(status="stop", point=f"The harness {resume.harness} is not installed.")
     proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
         return Outcome(status="stop", point=f"git fetch failed: {github.first_line(proc.stderr)}")
@@ -388,15 +450,16 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                            point=f"origin/{branch} doesn't end in #{issue}'s architect red commit. "
                                  "Run /architect-ticket first.")
 
-    route = _ROUTES[level]
-    first = [station for station, _ in route].index(resume.station) if resume else 0
+    first = route.index(resume.station) if resume else 0
     for index in range(first, len(route)):
-        station, model = route[index]
+        station = route[index]
+        setting = config.stations[station]
+        runner = _Runner(setting.harness, setting.model)
         resumed = resume is not None and index == first
         step = resume.step if resumed else ""
         answers = resume.answers if resumed else ()
         if resumed:
-            model = resume.model
+            runner = _Runner(resume.harness, resume.model)
         attempt = 0
         while True:
             attempt += 1
@@ -404,33 +467,38 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                 before = github.fetch_head(branch)
             except RuntimeError as error:
                 return Outcome(status="stop", point=str(error))
-            result = session.run(model, session.prompt(station, issue, branch, step, answers))
+            try:
+                result = harness.get(runner.harness, limits[runner.harness]).run(
+                    runner.model, session.prompt(station, issue, branch, step, answers))
+            except HarnessHalt as halt:
+                block = session.parse_block(halt.result)
+                return _halt(station, runner, halt.point,
+                             step=block["Step"] if block else step, evidence=halt.evidence)
             block = session.parse_block(result)
 
             if station == "pr-ticket":
                 if block is None:
-                    return _halt(station, model, "pr-ticket left no result block")
+                    return _halt(station, runner, "pr-ticket left no result block")
                 if block["Result"] != "green":
-                    return _block_halt(station, model, block)
+                    return _block_halt(station, runner, block)
                 pr = github.open_pr(branch)
                 return Outcome(status="done", pr_url=pr["url"] if pr else "",
                                report=session.report_before_block(result))
 
             verdict = validate(station, issue, branch, before, result, acceptance)
             if block and block["Result"] == "halt" and not verdict.failures:
-                # A denied tool says nothing about the ticket's level, so it halts like any station.
-                if level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied":
+                if _is_not_minor_halt(level, station, block):
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
-                return _block_halt(station, model, block)
+                return _block_halt(station, runner, block)
             if verdict.no_checks:
-                return _halt(station, model, "the ticket PR's head commit has no CI checks")
+                return _halt(station, runner, "the ticket PR's head commit has no CI checks")
             if not verdict.failures:
                 break
             if attempt == 1:
                 step = block["Step"] if block else ""
-                model = _RETRY_MODEL[model]
+                runner = _Runner(setting.rerun_harness, setting.rerun_model)
                 continue
-            return _halt(station, model, f"{station} failed validation twice",
+            return _halt(station, runner, f"{station} failed validation twice",
                          step=block["Step"] if block else "", evidence="; ".join(verdict.failures))
     return Outcome(status="stop", point="the route ended without a pr-ticket report")
 
@@ -575,22 +643,23 @@ def main(argv: list[str]) -> int:
       `<level> <branch>` and returns 0. On a stop it prints the stop line and
       returns 1.
     - `run <issue> <branch> <level> [--acceptance <command>] [--resume
-      <station> <step> <model>] [--answer <text>]...` calls `run`.
-      `--acceptance` takes the whole command as one argument and is passed
-      on as `run`'s `acceptance`. Each `--answer` is one earlier answer for
-      the resumed station, oldest first, and needs `--resume`. Flags may come
-      in any order after `<level>`.
+      <station> <step> <harness> <model>] [--answer <text>]...` calls `run`
+      with the shipped settings file. `--acceptance` takes the whole command
+      as one argument and is passed on as `run`'s `acceptance`. Each
+      `--answer` is one earlier answer for the resumed station, oldest
+      first, and needs `--resume`. `<model>` is passed as written, quoted
+      when it holds spaces. Flags may come in any order after `<level>`.
 
     `run` prints the Outcome as aligned `Name      value` lines, `Status`
     first, then every non-empty field among `PR`, `Station`, `Step`, `Point`,
-    `Evidence`, `Options` and `Model`, then `report` verbatim. It returns
+    `Evidence`, `Options`, `Harness` and `Model`, then `report` verbatim. It returns
     0 for "done", 1 for "stop", 3 for "halt" and 4 for "not minor".
 
     Bad arguments, including `--answer` without `--resume`, a `--resume`
-    station not on the level's route, a `--resume` model other than sonnet
-    or opus, a missing or blank `--acceptance` on medium or major, an
-    `--acceptance` on minor and a repeated `--acceptance`, print usage and
-    return 2.
+    station not on the level's route, an empty `--resume` harness or model,
+    a missing or blank `--acceptance` on medium or major, an `--acceptance`
+    on minor and a repeated `--acceptance`, print usage and return 2.
+    Whether the harness exists is `run`'s check, not this one.
     """
     if argv[:1] == ["gate"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--branch")):
         try:

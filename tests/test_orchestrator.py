@@ -14,7 +14,8 @@ The fake `claude` takes its station from the first station name its arguments
 and stdin mention, and its model from `--model`. It runs the next scripted
 action for that station, or the station's normal green run: commit, push, end
 with the result block. It answers plain text, or JSON with
-`--output-format json`.
+`--output-format json`. It rejects a model listed in `rejected_models`, and an
+action may add `denials` or an `api_error_status` to the JSON answer.
 """
 
 import contextlib
@@ -35,6 +36,7 @@ sys.path.insert(0, str(ROOT / "kanban/tdd-ticket"))
 
 import orchestrator as orc  # noqa: E402
 from lib import github  # noqa: E402
+from lib.settings import SETTINGS_PATH  # noqa: E402
 
 N = 7
 BRANCH = "7-add-widgets"
@@ -150,7 +152,15 @@ model = argv[argv.index("--model") + 1] if "--model" in argv else ""
 with open(w["claude_log"], "a") as log:
     log.write(json.dumps({"station": station, "model": model, "argv": argv, "prompt": text}) + "\n")
 
-n = w["issue"]["number"]
+# Real `claude -p` prints this, with is_error true and exit 1, for a model it rejects.
+if model in w.get("rejected_models", []):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                      "api_error_status": 404, "permission_denials": [],
+                      "result": f"There's an issue with the selected model ({model}). "
+                                "It may not exist or you may not have access to it."}))
+    sys.exit(1)
+
+n =w["issue"]["number"]
 default_commits = {
     "implement-ticket": [f"feat: #{n} implement green"],
     "refactor-ticket": [f"refactor: #{n} refactor"],
@@ -211,7 +221,10 @@ else:
     report = action.get("report", w["report"] if station == "pr-ticket" and result == "green" else "")
     body = (report + "\n\n" if report else "") + block
 if as_json:
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": body}))
+    print(json.dumps({"type": "result", "subtype": "success", "result": body,
+                      "is_error": "api_error_status" in action,
+                      "api_error_status": action.get("api_error_status"),
+                      "permission_denials": action.get("denials", [])}))
 else:
     print(body)
 '''
@@ -230,14 +243,23 @@ def block(station, result="green", step="Report", point="none", evidence="none",
     ])
 
 
+def denial(tool, **tool_input):
+    """One entry of `permission_denials` as real `claude -p` prints it."""
+    return {"tool_name": tool, "tool_use_id": "toolu_1", "tool_input": tool_input}
+
+
 class World:
-    """A bare origin, a working clone as the current directory, and the fakes."""
+    """A bare origin, a working clone as the current directory, the fakes, and
+    a copy of the shipped settings file."""
 
     def __init__(self, test):
         self.dir = Path(tempfile.mkdtemp())
         self.origin = self.dir / "origin.git"
         self.work = self.dir / "work"
-        bin_dir = self.dir / "bin"
+        self.settings_path = self.dir / "settings.json"
+        self.settings = json.loads(SETTINGS_PATH.read_text())
+        self.save_settings()
+        self.bin = bin_dir = self.dir / "bin"
         bin_dir.mkdir()
         for name, source in (("gh", FAKE_GH), ("claude", FAKE_CLAUDE)):
             exe = bin_dir / name
@@ -287,6 +309,22 @@ class World:
 
     def save(self):
         self.file.write_text(json.dumps(self.state))
+
+    def save_settings(self):
+        self.settings_path.write_text(json.dumps(self.settings, indent=2))
+
+    def entry(self, level, station, **changes):
+        self.settings["routes"][level][station].update(changes)
+        self.save_settings()
+
+    def drop_claude(self):
+        """Leave no `claude` on PATH, the fake removed and the real one out of reach."""
+        (self.bin / "claude").unlink()
+        os.environ["PATH"] = os.pathsep.join([str(self.bin), "/usr/bin", "/bin"])
+
+    def run(self, level="major", resume=None):
+        """`orc.run` for the ticket, reading this world's settings file."""
+        return orc.run(N, BRANCH, level, resume, settings=self.settings_path)
 
     def set(self, **changes):
         self.state = json.loads(self.file.read_text())
@@ -605,6 +643,242 @@ class RunRouteTests(unittest.TestCase):
                   if len(c) > 1 and c[1] in ("comment", "edit", "create", "close", "ready", "reopen")]
         self.assertEqual(writes, [])
 
+    def test_a_station_runs_on_the_model_its_entry_names(self):
+        """A station runs on the model in its settings entry."""
+        self.w.red_branch()
+        self.w.entry("major", "refactor-ticket", model="haiku")
+        self.w.run()
+        self.assertIn(("refactor-ticket", "haiku"), self.w.stations())
+
+    def test_a_model_reaches_claude_as_written(self):
+        """A full model ID reaches `claude --model` unchanged."""
+        self.w.red_branch()
+        self.w.entry("major", "implement-ticket", model="claude-sonnet-5-5")
+        self.w.run()
+        self.assertEqual(self.w.stations()[0], ("implement-ticket", "claude-sonnet-5-5"))
+
+    def test_the_cap_comes_from_the_settings_file(self):
+        """The Claude cap in the file reaches `--max-budget-usd`."""
+        self.w.red_branch()
+        self.w.settings["harnesses"]["claude"]["budget_usd"] = 7
+        self.w.save_settings()
+        self.w.run()
+        argv = self.w.claude_calls()[0]["argv"]
+        self.assertEqual(float(argv[argv.index("--max-budget-usd") + 1]), 7)
+
+    def test_a_minor_station_reads_the_minor_entry(self):
+        """A station on two routes runs on the entry for the run's level."""
+        self.w.branch()
+        self.w.entry("minor", "pr-ticket", model="haiku")
+        self.w.run("minor")
+        self.assertIn(("pr-ticket", "haiku"), self.w.stations())
+
+    def test_a_station_halt_names_its_model(self):
+        """A station's own halt names the model from its settings entry."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "halt", "commits": []})
+        self.w.entry("major", "implement-ticket", model="haiku")
+        self.assertEqual(self.w.run().model, "haiku")
+
+
+class SettingsFileTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+
+    def test_a_missing_file_stops_the_run(self):
+        """A missing settings file ends the run as stop."""
+        self.w.settings_path.unlink()
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_a_missing_file_starts_no_station(self):
+        """A missing settings file stops the run before any station starts."""
+        self.w.settings_path.unlink()
+        self.w.run()
+        self.assertEqual(self.w.claude_calls(), [])
+
+    def test_the_stop_names_the_file(self):
+        """The stop for a missing settings file names the file's path."""
+        self.w.settings_path.unlink()
+        self.assertIn(str(self.w.settings_path), self.w.run().point)
+
+    def test_invalid_json_stops_the_run(self):
+        """A settings file that isn't valid JSON ends the run as stop."""
+        self.w.settings_path.write_text("{not json")
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_a_station_without_an_entry_stops_the_run(self):
+        """A station on the route with no entry ends the run as stop."""
+        del self.w.settings["routes"]["major"]["refactor-ticket"]
+        self.w.save_settings()
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_a_station_without_an_entry_starts_no_station(self):
+        """A missing entry stops the run before its first station, even one that has an entry."""
+        del self.w.settings["routes"]["major"]["pr-ticket"]
+        self.w.save_settings()
+        self.w.run()
+        self.assertEqual(self.w.claude_calls(), [])
+
+    def test_the_stop_names_the_missing_station(self):
+        """The stop for a missing entry names the station."""
+        del self.w.settings["routes"]["major"]["refactor-ticket"]
+        self.w.save_settings()
+        self.assertIn("refactor-ticket", self.w.run().point)
+
+    def test_a_level_missing_from_the_file_stops_the_run(self):
+        """A level with no block under routes ends the run as stop."""
+        del self.w.settings["routes"]["major"]
+        self.w.save_settings()
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_an_entry_missing_its_rerun_model_names_the_key(self):
+        """An entry without one of its four keys stops naming that key."""
+        del self.w.settings["routes"]["major"]["implement-ticket"]["rerun_model"]
+        self.w.save_settings()
+        self.assertIn("rerun_model", self.w.run().point)
+
+    def test_an_empty_model_stops_the_run(self):
+        """An entry whose model is an empty string ends the run as stop."""
+        self.w.entry("major", "implement-ticket", model="")
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_an_unknown_harness_names_it(self):
+        """An entry naming a harness the orchestrator has no piece for stops naming it."""
+        self.w.entry("major", "implement-ticket", harness="opencode")
+        self.assertIn("opencode", self.w.run().point)
+
+    def test_an_unknown_harness_starts_no_station(self):
+        """An unknown harness stops the run before any station starts."""
+        self.w.entry("major", "unit-test-ticket", harness="opencode")
+        self.w.run()
+        self.assertEqual(self.w.claude_calls(), [])
+
+    def test_an_unknown_rerun_harness_stops_the_run(self):
+        """An unknown rerun harness is checked too, before any station."""
+        self.w.entry("major", "implement-ticket", rerun_harness="opencode")
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_a_harness_not_installed_stops_the_run(self):
+        """A named harness whose command isn't on PATH ends the run as stop."""
+        self.w.drop_claude()
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_a_harness_not_installed_is_named(self):
+        """The stop for an uninstalled harness names the harness."""
+        self.w.drop_claude()
+        self.assertIn("claude", self.w.run().point)
+
+    def test_a_harness_without_limits_stops_the_run(self):
+        """A named harness with no block under harnesses ends the run as stop."""
+        del self.w.settings["harnesses"]["claude"]
+        self.w.save_settings()
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_a_zero_budget_stops_the_run(self):
+        """A Claude spending cap of zero ends the run as stop."""
+        self.w.settings["harnesses"]["claude"]["budget_usd"] = 0
+        self.w.save_settings()
+        self.assertEqual(self.w.run().status, "stop")
+
+    def test_another_levels_broken_entry_does_not_stop_the_run(self):
+        """Only the run's own level is checked, so a broken minor entry lets major run from the file."""
+        self.w.entry("minor", "review-diff", harness="opencode")
+        self.w.entry("major", "implement-ticket", model="haiku")
+        self.w.run()
+        self.assertEqual(self.w.stations()[:1], [("implement-ticket", "haiku")])
+
+
+class RejectedModelTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        self.w.entry("major", "implement-ticket", model="no-such-model")
+        self.w.set(rejected_models=["no-such-model"])
+
+    def test_a_rejected_model_ends_the_run_as_halt(self):
+        """A model Claude rejects ends the run as halt."""
+        self.assertEqual(self.w.run().status, "halt")
+
+    def test_a_rejected_model_is_not_rerun(self):
+        """A rejected model halts without a rerun on the rerun model."""
+        self.w.run()
+        self.assertEqual(len(self.w.claude_calls()), 1)
+
+    def test_the_halt_names_the_station(self):
+        """The rejected-model halt names the station."""
+        self.assertEqual(self.w.run().station, "implement-ticket")
+
+    def test_the_halt_names_the_model(self):
+        """The rejected-model halt names the rejected model for the restart."""
+        self.assertEqual(self.w.run().model, "no-such-model")
+
+    def test_the_halt_names_the_harness(self):
+        """The rejected-model halt names the harness."""
+        self.assertEqual(self.w.run().harness, "claude")
+
+    def test_the_point_names_the_model(self):
+        """The rejected-model halt's point names the model."""
+        self.assertIn("no-such-model", self.w.run().point)
+
+    def test_a_halt_with_no_result_block_keeps_the_starting_step(self):
+        """With no result block to read, the halt names the step the station started at."""
+        resume = orc.Resume(station="implement-ticket", step="4. Green loop", answers=(),
+                            harness="claude", model="no-such-model")
+        self.assertEqual(self.w.run(resume=resume).step, "4. Green loop")
+
+
+class DeniedToolTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+
+    def unlisted(self, step="Report"):
+        self.w.script("implement-ticket", {"step": step,
+                                           "denials": [denial("WebFetch", url="https://example.com")]})
+
+    def test_an_unlisted_tool_ends_the_run_as_halt(self):
+        """A station that asked for a tool on neither list ends the run as halt."""
+        self.unlisted()
+        self.assertEqual(self.w.run().status, "halt")
+
+    def test_an_unlisted_tool_halts_even_after_a_green_run(self):
+        """The denial halts the run although the station ended green, so no later station starts."""
+        self.unlisted()
+        self.w.run()
+        self.assertEqual([s for s, _ in self.w.stations()], ["implement-ticket"])
+
+    def test_the_point_names_the_tool(self):
+        """The denial halt's point names the denied tool."""
+        self.unlisted()
+        self.assertIn("WebFetch", self.w.run().point)
+
+    def test_the_halt_takes_the_step_from_the_result_block(self):
+        """The denial halt's step is the one the station's result block named."""
+        self.unlisted(step="4. Green loop")
+        self.assertEqual(self.w.run().step, "4. Green loop")
+
+    def test_the_halt_names_harness_and_model(self):
+        """The denial halt names the harness and model the station ran on."""
+        self.unlisted()
+        outcome = self.w.run()
+        self.assertEqual((outcome.harness, outcome.model), ("claude", "sonnet"))
+
+    def test_an_unlisted_bash_command_ends_the_run_as_halt(self):
+        """A Bash command matching no rule on either list halts the run."""
+        self.w.script("implement-ticket", {"denials": [denial("Bash", command="curl https://example.com")]})
+        self.assertEqual(self.w.run().status, "halt")
+
+    def test_a_denied_rm_does_not_halt(self):
+        """A tool denied by a deny-list rule, such as `rm`, lets the run carry on."""
+        self.w.script("implement-ticket", {"denials": [denial("Bash", command="rm tests/old.py")]})
+        self.assertEqual(self.w.run().status, "done")
+
+    def test_a_denied_force_push_does_not_halt(self):
+        """A force push, denied by its deny-list rule, lets the run carry on."""
+        self.w.script("implement-ticket", {"denials": [denial("Bash", command="git push --force origin HEAD")]})
+        self.assertEqual(self.w.run().status, "done")
+
 
 class ArchitectCommitTests(unittest.TestCase):
     def setUp(self):
@@ -661,6 +935,10 @@ class HardStopTests(unittest.TestCase):
         self.assertEqual((self.outcome.point, self.outcome.evidence, self.outcome.options),
                          ("Amend ADR-0001?", "the helper crosses it", "amend, keep"))
 
+    def test_a_station_halt_names_its_harness(self):
+        """A station's own halt names the harness it ran in."""
+        self.assertEqual(self.outcome.harness, "claude")
+
     def test_restarts_on_the_stations_own_model(self):
         """A hard stop restarts on the station's own model."""
         self.assertEqual(self.outcome.model, "opus")
@@ -681,10 +959,38 @@ class ResumeTests(unittest.TestCase):
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
 
-    def resume(self, model="opus"):
-        return orc.run(N, BRANCH, "major", orc.Resume(
+    def resume(self, model="opus", harness="claude"):
+        return self.w.run(resume=orc.Resume(
             station="refactor-ticket", step="5. Records", answers=("keep the helper", "drop the cache"),
-            model=model))
+            harness=harness, model=model))
+
+    def test_later_stations_read_the_file(self):
+        """Stations after the resumed one run on their settings entries."""
+        self.w.entry("major", "unit-test-ticket", model="claude-haiku-5-5")
+        self.resume()
+        self.assertEqual(self.w.stations()[1], ("unit-test-ticket", "claude-haiku-5-5"))
+
+    def test_a_failed_resumed_station_reruns_on_its_rerun_model(self):
+        """A resumed station that fails validation reruns on its entry's rerun model."""
+        self.w.entry("major", "refactor-ticket", rerun_model="claude-opus-5-5")
+        self.w.script("refactor-ticket", {"result": "none"})
+        self.resume(model="haiku")
+        self.assertEqual(self.w.stations()[1], ("refactor-ticket", "claude-opus-5-5"))
+
+    def test_an_unknown_resume_harness_stops_the_run(self):
+        """A restart naming a harness with no piece ends the run as stop."""
+        self.assertEqual(self.resume(harness="opencode").status, "stop")
+
+    def test_an_unknown_resume_harness_starts_no_station(self):
+        """A restart naming a harness with no piece starts no station."""
+        self.resume(harness="opencode")
+        self.assertEqual(self.w.claude_calls(), [])
+
+    def test_a_resume_still_checks_the_file(self):
+        """A restart with a broken settings file ends as stop before any station."""
+        del self.w.settings["routes"]["major"]["pr-ticket"]
+        self.w.save_settings()
+        self.assertEqual((self.resume().status, self.w.claude_calls()), ("stop", []))
 
     def test_skips_the_stations_before_the_resumed_one(self):
         """A resumed run starts at the resumed station."""
@@ -729,7 +1035,8 @@ class ResumeTests(unittest.TestCase):
     def test_resumed_run_uses_acceptance(self):
         """A resumed run judges the resumed station by the acceptance command."""
         outcome = orc.run(N, BRANCH, "major", orc.Resume(
-            station="refactor-ticket", step="5. Records", answers=("keep it",), model="opus"),
+            station="refactor-ticket", step="5. Records", answers=("keep it",),
+            harness="claude", model="opus"),
             acceptance="exit 1")
         self.assertEqual((outcome.status, outcome.station), ("halt", "refactor-ticket"))
 
@@ -750,6 +1057,24 @@ class RetryTests(unittest.TestCase):
         self.w.script("refactor-ticket", {"result": "none"})
         orc.run(N, BRANCH, "major")
         self.assertEqual(self.w.stations()[1:3], [("refactor-ticket", "opus"), ("refactor-ticket", "opus")])
+
+    def test_a_failed_station_reruns_on_its_rerun_model(self):
+        """A station that fails validation reruns on the rerun model its entry names."""
+        self.w.entry("major", "implement-ticket", rerun_model="haiku")
+        self.w.script("implement-ticket", {"result": "none"})
+        self.w.run()
+        self.assertEqual(self.w.stations()[1], ("implement-ticket", "haiku"))
+
+    def test_a_second_failure_names_the_rerun_model(self):
+        """The halt after two failures names the rerun model as the restart model."""
+        self.w.entry("major", "implement-ticket", rerun_model="haiku")
+        self.w.script("implement-ticket", {"result": "none"}, {"result": "none"})
+        self.assertEqual(self.w.run().model, "haiku")
+
+    def test_a_second_failure_names_the_rerun_harness(self):
+        """The halt after two failures names the rerun harness."""
+        self.w.script("implement-ticket", {"result": "none"}, {"result": "none"})
+        self.assertEqual(self.w.run().harness, "claude")
 
     def test_retry_starts_at_the_step_the_block_named(self):
         """The retry's prompt names the step the failed run's block named."""
@@ -1249,6 +1574,52 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual([self.line(out, k) for k in ("Status", "Station", "Step", "Point", "Model")],
                          ["halt", "implement-ticket", "4. Green loop", "the stub can't express it", "sonnet"])
 
+    def test_the_command_line_prints_the_harness(self):
+        """A halted run prints a `Harness` line."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "halt", "commits": []})
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
+        self.assertEqual(self.line(out, "Harness"), "claude")
+
+    def test_resume_takes_harness_and_model(self):
+        """`--resume <station> <step> <harness> <model>` restarts the station on that model."""
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                  "--resume", "refactor-ticket", "5. Records", "claude", "haiku")
+        self.assertEqual(self.w.stations()[:1], [("refactor-ticket", "haiku")])
+
+    def test_resume_takes_a_model_with_spaces(self):
+        """A model name with spaces passes through as one argument."""
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                  "--resume", "refactor-ticket", "5. Records", "claude", "Some Model (High)")
+        self.assertEqual(self.w.stations()[:1], [("refactor-ticket", "Some Model (High)")])
+
+    def test_resume_without_a_harness_returns_2(self):
+        """`--resume <station> <step> <model>` returns 2 and starts nothing."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                            "--resume", "refactor-ticket", "5. Records", "opus")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
+    def test_resume_with_an_empty_harness_returns_2(self):
+        """`--resume` with an empty harness returns 2 and starts nothing."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                            "--resume", "refactor-ticket", "5. Records", "", "opus")
+        self.assertEqual((code, self.w.claude_calls()), (2, []))
+
+    def test_an_unknown_resume_harness_returns_1(self):
+        """A `--resume` harness with no piece ends as stop, exit 1."""
+        self.w.red_branch()
+        code, _ = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
+                            "--resume", "refactor-ticket", "5. Records", "opencode", "x")
+        self.assertEqual(code, 1)
+
     def test_run_not_minor_returns_4(self):
         """A not-minor run returns 4."""
         self.w.branch()
@@ -1274,13 +1645,13 @@ class CommandLineTests(unittest.TestCase):
     def test_resume_with_a_station_off_the_route_returns_2(self):
         """`--resume` naming a station the level doesn't run returns 2 and starts nothing."""
         self.w.red_branch()
-        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "execute-ticket", "1. Red", "sonnet")
+        code, _ = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0", "--resume", "execute-ticket", "1. Red", "claude", "sonnet")
         self.assertEqual((code, self.w.claude_calls()), (2, []))
 
-    def test_resume_with_an_unknown_model_returns_2(self):
-        """`--resume` with a model other than sonnet or opus returns 2 and starts nothing."""
+    def test_resume_with_an_empty_model_returns_2(self):
+        """`--resume` with an empty model returns 2 and starts nothing."""
         self.w.red_branch()
-        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "haiku")
+        code, _ = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0", "--resume", "refactor-ticket", "5. Records", "claude", "")
         self.assertEqual((code, self.w.claude_calls()), (2, []))
 
     def test_resume_starts_the_named_station_on_its_model(self):
@@ -1289,7 +1660,7 @@ class CommandLineTests(unittest.TestCase):
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
         self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
-                  "--resume", "refactor-ticket", "5. Records", "opus",
+                  "--resume", "refactor-ticket", "5. Records", "claude", "opus",
                   "--answer", "keep the helper", "--answer", "drop the cache")
         first = self.w.claude_calls()[0]
         self.assertEqual((first["station"], first["model"]), ("refactor-ticket", "opus"))
@@ -1300,7 +1671,7 @@ class CommandLineTests(unittest.TestCase):
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
         self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0",
-                  "--resume", "refactor-ticket", "5. Records", "opus",
+                  "--resume", "refactor-ticket", "5. Records", "claude", "opus",
                   "--answer", "keep the helper", "--answer", "drop the cache")
         prompt = self.w.claude_calls()[0]["prompt"]
         self.assertLess(prompt.index("keep the helper"), prompt.index("drop the cache"))
@@ -1357,8 +1728,8 @@ class CommandLineTests(unittest.TestCase):
         self.w.red_branch()
         self.w.commit(f"feat: #{N} implement green")
         self.w.push()
-        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus",
-                            "--answer", "keep it", "--acceptance", "exit 0")
+        code, _ = self.main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "claude",
+                            "opus", "--answer", "keep it", "--acceptance", "exit 0")
         self.assertEqual(code, 0)
 
     def test_acceptance_without_a_command_returns_2(self):
