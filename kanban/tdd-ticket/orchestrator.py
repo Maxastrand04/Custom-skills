@@ -112,6 +112,11 @@ def _block_halt(station, runner, block):
     return _halt(station, runner, block["Point"], block["Step"], block["Evidence"], block["Options"])
 
 
+def _is_not_minor_halt(level, station, block):
+    """True when a minor-route execute-ticket halt means the ticket needs a grill."""
+    return level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied"
+
+
 def _acceptance_failures(branch, command):
     failures = []
     if github.git("status", "--porcelain", "--untracked-files=no").stdout.strip():
@@ -183,14 +188,15 @@ def _run_command(args):
             return _usage()
     if ((level == "minor" and acceptance is not None)
             or (level in ("medium", "major") and not (acceptance and acceptance.strip()))
-            or (answers and resume_args is None)
-            or (resume_args and (resume_args[0] not in _ROUTES.get(level, [])
-                                 or not resume_args[2] or not resume_args[3]))):
+            or (answers and resume_args is None)):
         return _usage()
     resume = None
     if resume_args:
-        resume = Resume(station=resume_args[0], step=resume_args[1], answers=tuple(answers),
-                        harness=resume_args[2], model=resume_args[3])
+        station, step, resume_harness, model = resume_args
+        if station not in _ROUTES.get(level, []) or not resume_harness or not model:
+            return _usage()
+        resume = Resume(station=station, step=step, answers=tuple(answers),
+                        harness=resume_harness, model=model)
     outcome = run(issue, branch, level, resume, acceptance)
     rows = [("PR", outcome.pr_url), ("Station", outcome.station), ("Step", outcome.step),
             ("Point", outcome.point), ("Evidence", outcome.evidence),
@@ -481,8 +487,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
 
             verdict = validate(station, issue, branch, before, result, acceptance)
             if block and block["Result"] == "halt" and not verdict.failures:
-                # A denied tool says nothing about the ticket's level, so it halts like any station.
-                if level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied":
+                if _is_not_minor_halt(level, station, block):
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
                 return _block_halt(station, runner, block)
             if verdict.no_checks:

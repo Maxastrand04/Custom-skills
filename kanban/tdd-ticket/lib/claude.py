@@ -35,7 +35,8 @@ def _commands(line):
 
 def _covers(body, command):
     if body.endswith(":*"):
-        return command == body[:-2] or command.startswith(body[:-2] + " ")
+        prefix = body.removesuffix(":*")
+        return command == prefix or command.startswith(prefix + " ")
     return fnmatch.fnmatchcase(command, body)
 
 

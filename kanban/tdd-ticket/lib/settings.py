@@ -78,10 +78,10 @@ def load(level: str, route: list[str], path: Path = SETTINGS_PATH) -> Settings:
       the block's limits, naming the harness.
     """
     try:
-        data = json.loads(path.read_text())
+        document = json.loads(path.read_text())
     except (OSError, ValueError) as error:
         raise SettingsError(f"can't read the settings file {path}: {error}") from error
-    routes, blocks = (_mapping(_mapping(data).get(key)) for key in ("routes", "harnesses"))
+    routes, blocks = (_mapping(_mapping(document).get(key)) for key in ("routes", "harnesses"))
     keys = [field.name for field in fields(StationSetting)]
     stations, limits = {}, {}
     for station in route:
