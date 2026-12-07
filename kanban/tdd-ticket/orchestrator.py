@@ -333,7 +333,8 @@ class Outcome:
       and model a restart runs on.
       The wrapper asks the user, then calls `run` again with a Resume built
       from these fields and the answer.
-    - "not minor": `execute-ticket` halted, so the ticket needs a grill.
+    - "not minor": `execute-ticket` halted on anything but a denied tool,
+      so the ticket needs a grill.
       `point` and `evidence` come from its result block. Not restartable.
     - "stop": the run can't start. `point` is the one line to print.
       Not restartable.
@@ -377,8 +378,9 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     failure ends the run as a "halt" naming the rerun harness and model.
 
     A station's own halt is a hard stop and ends the run as a "halt" naming
-    the harness and model it ran on, except on the minor route, where any
-    `execute-ticket` halt ends it as "not minor". A head commit with no CI
+    the harness and model it ran on, except on the minor route, where an
+    `execute-ticket` halt ends it as "not minor" unless its Point is
+    `tool denied`. A head commit with no CI
     checks ends it as a "halt" without a retry.
 
     A HarnessHalt from the harness ends the run as a "halt" without a retry
@@ -479,7 +481,8 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
 
             verdict = validate(station, issue, branch, before, result, acceptance)
             if block and block["Result"] == "halt" and not verdict.failures:
-                if level == "minor" and station == "execute-ticket":
+                # A denied tool says nothing about the ticket's level, so it halts like any station.
+                if level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied":
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
                 return _block_halt(station, runner, block)
             if verdict.no_checks:
