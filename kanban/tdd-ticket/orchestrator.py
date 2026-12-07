@@ -183,6 +183,13 @@ def _conflicting_base(branch):
         time.sleep(MERGEABLE_POLL_SECONDS)
 
 
+def _conflicting_files(base, branch):
+    github.git("fetch", "origin", base)
+    merge = github.git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                       f"origin/{base}", branch)
+    return merge.stdout
+
+
 def _usage():
     print(_USAGE, file=sys.stderr)
     return 2
@@ -518,7 +525,8 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
             if verdict.no_checks:
                 base = _conflicting_base(branch)
                 if base:
-                    return _halt(station, runner, f"the ticket PR conflicts with {base}")
+                    return _halt(station, runner, f"the ticket PR conflicts with {base}",
+                                 evidence=_conflicting_files(base, branch))
                 return _halt(station, runner, "the ticket PR's head commit has no CI checks")
             if not verdict.failures:
                 break
