@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -34,6 +35,10 @@ _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
 
 # How long validate lets an acceptance command run before killing it.
 ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
+# How long, and how often, an UNKNOWN mergeable state is read again.
+MERGEABLE_TIMEOUT_SECONDS = 60
+MERGEABLE_POLL_SECONDS = 10
+_MERGE_TREE_CONFLICT_EXIT = 1
 
 # Per station: (leg words it must write, leg words it may write).
 _STATION_LEGS = {
@@ -159,6 +164,35 @@ def _ci_check(branch):
         return [str(error)], False
     return [f"CI check {check['name']} ended {check['state'].lower()}"
             for check in checks if check["bucket"] not in ("pass", "skipping")], not checks
+
+
+def _conflicting_base(branch):
+    """The base branch the ticket PR conflicts with, or None when it doesn't.
+
+    GitHub answers UNKNOWN while it is still computing, so that is read again
+    for up to MERGEABLE_TIMEOUT_SECONDS.
+    """
+    deadline = time.monotonic() + MERGEABLE_TIMEOUT_SECONDS
+    while True:
+        proc = github.gh("pr", "view", branch, "--json", "baseRefName,mergeable")
+        if proc.returncode:
+            return None
+        pr = json.loads(proc.stdout)
+        state = pr.get("mergeable")
+        if state != "UNKNOWN" or time.monotonic() >= deadline:
+            return pr["baseRefName"] if state == "CONFLICTING" else None
+        time.sleep(MERGEABLE_POLL_SECONDS)
+
+
+def _conflicting_files(base, branch):
+    """Conflicting paths between origin's base and branch, or empty evidence on failure."""
+    if github.git("fetch", "origin", base).returncode:
+        return ""
+    merge = github.git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                       f"origin/{base}", branch)
+    if merge.returncode != _MERGE_TREE_CONFLICT_EXIT:
+        return ""
+    return "\n".join(merge.stdout.splitlines()[1:])
 
 
 def _usage():
@@ -386,8 +420,12 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     A station's own halt is a hard stop and ends the run as a "halt" naming
     the harness and model it ran on, except on the minor route, where an
     `execute-ticket` halt ends it as "not minor" unless its Point is
-    `tool denied`. A head commit with no CI
-    checks ends it as a "halt" without a retry.
+    `tool denied`. A head commit with no CI checks ends it as a "halt"
+    without a retry. When the PR's `mergeable` state is CONFLICTING, reading
+    an UNKNOWN state again for up to one minute, its `point` is
+    `the ticket PR conflicts with <base>` and its `evidence` lists the
+    conflicting file paths, one per line, or is empty when they cannot be
+    computed.
 
     A HarnessHalt from the harness ends the run as a "halt" without a retry
     or validation, naming the station and the harness and model that raised
@@ -492,6 +530,10 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
                 return _block_halt(station, runner, block)
             if verdict.no_checks:
+                base = _conflicting_base(branch)
+                if base:
+                    return _halt(station, runner, f"the ticket PR conflicts with {base}",
+                                 evidence=_conflicting_files(base, branch))
                 return _halt(station, runner, "the ticket PR's head commit has no CI checks")
             if not verdict.failures:
                 break

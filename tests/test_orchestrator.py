@@ -121,6 +121,13 @@ if head2 in (["pr", "checks"], ["pr", "view"]):
         conclusion = {"pass": "SUCCESS", "fail": "FAILURE", "skipping": "SKIPPED"}
         rollup = [{"name": c["name"], "status": "COMPLETED", "conclusion": conclusion[c["bucket"]]}
                   for c in checks]
+        # A list of mergeable states answers one per call, the last one for good.
+        if isinstance(pr.get("mergeable"), list):
+            states = pr["mergeable"]
+            pr = dict(pr, mergeable=states[0])
+            if len(states) > 1:
+                del states[0]
+                json.dump(w, open(path, "w"))
         out(dict(pr, headRefName=branch, statusCheckRollup=rollup))
     if not checks:
         sys.stderr.write("no checks reported on the '%s' branch\n" % branch)
@@ -616,6 +623,32 @@ class RunRouteTests(unittest.TestCase):
         self.w.red_branch()
         orc.run(N, BRANCH, "major")
         self.assertTrue(all("tool denied" in c["prompt"] for c in self.w.claude_calls()))
+
+    def test_every_station_is_told_not_to_join_commands(self):
+        """Every station's prompt says one command per Bash call, with no `;`, `&&` or `|` joining commands."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            self.assertIn("command per Bash call", call["prompt"])
+            self.assertIn("Never join commands with `;`, `&&` or `|`", call["prompt"])
+
+    def test_every_station_is_told_to_edit_with_its_edit_tool(self):
+        """Every station's prompt says to edit files with the edit tool, never a shell script or heredoc."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            self.assertIn("Edit files with your edit tool, never with a shell script or heredoc", call["prompt"])
+
+    def test_the_command_rule_sits_beside_the_denied_tool_rule(self):
+        """The command and editing rule is the line next to the denied-tool rule."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            lines = call["prompt"].splitlines()
+            denied = next(i for i, line in enumerate(lines) if "A denied tool call is a halt" in line)
+            beside = lines[denied + 1]
+            self.assertIn("`&&`", beside)
+            self.assertIn("heredoc", beside)
 
     def test_every_station_runs_headless(self):
         """Every station runs as a print-mode session."""
@@ -1222,6 +1255,143 @@ class NoChecksTests(unittest.TestCase):
     def test_never_retries(self):
         """A head commit with no CI checks is never retried."""
         self.assertEqual(len(self.w.claude_calls()), 1)
+
+
+class ConflictingPrTests(unittest.TestCase):
+    NO_CHECKS = "the ticket PR's head commit has no CI checks"
+    CONFLICT = "the ticket PR conflicts with main"
+
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        self.w.set(checks={"*": PASS, f"feat: #{N} implement green": []})
+        self.slept = 0
+        for name, fake in (("sleep", self.sleep), ("monotonic", lambda: self.slept)):
+            patcher = mock.patch.object(time, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def sleep(self, seconds):
+        self.slept += seconds
+
+    def run_with(self, mergeable):
+        self.w.set(prs={BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL,
+                                  "baseRefName": "main", "mergeable": mergeable}]})
+        return orc.run(N, BRANCH, "major")
+
+    def reads(self):
+        return [c for c in self.w.gh_calls() if c[:2] == ["pr", "view"] and "mergeable" in c[-1]]
+
+    def test_reads_mergeable_before_halting(self):
+        """A CI-judged head commit with no checks makes the run read the PR's mergeable state."""
+        self.run_with("MERGEABLE")
+        self.assertEqual(len(self.reads()), 1)
+
+    def test_conflicting_halts_on_the_conflict_without_retry(self):
+        """A CONFLICTING PR halts with the conflict point after one station run."""
+        outcome = self.run_with("CONFLICTING")
+        self.assertEqual((outcome.status, outcome.point, len(self.w.claude_calls())),
+                         ("halt", self.CONFLICT, 1))
+
+    def test_other_state_keeps_the_no_checks_point(self):
+        """Any other mergeable state halts with the no-checks point, once read."""
+        outcome = self.run_with("MERGEABLE")
+        self.assertEqual((outcome.point, len(self.reads())), (self.NO_CHECKS, 1))
+
+    def test_unknown_is_read_again(self):
+        """An UNKNOWN mergeable state is read again before deciding."""
+        self.assertEqual(self.run_with(["UNKNOWN", "UNKNOWN", "CONFLICTING"]).point, self.CONFLICT)
+
+    def test_unknown_gives_up_after_one_minute(self):
+        """A state still UNKNOWN after one minute halts with the no-checks point."""
+        outcome = self.run_with("UNKNOWN")
+        self.assertEqual((outcome.point, self.slept), (self.NO_CHECKS, 60))
+
+    def test_conflicting_fetches_base_before_computing_paths(self):
+        """A conflicting PR fetches its base before computing conflicting paths."""
+        with mock.patch.object(github, "git", wraps=github.git) as git:
+            self.run_with("CONFLICTING")
+        commands = [call.args for call in git.call_args_list]
+        fetch = ("fetch", "origin", "main")
+        merge = ("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                 "origin/main", BRANCH)
+        self.assertIn(fetch, commands)
+        self.assertIn(merge, commands)
+        self.assertLess(commands.index(fetch), commands.index(merge))
+
+    def test_conflict_evidence_lists_paths_without_tree_id(self):
+        """A merge-tree conflict supplies one path per evidence line without the tree ID."""
+        files = {"README.md": "base version\n", "tests/test_existing.py": "base version\n"}
+        self.w.git("checkout", "main")
+        self.w.commit("chore: base changes", files)
+        self.w.push()
+        self.w.git("checkout", BRANCH)
+        self.w.commit(f"feat: #{N} architect red", {path: "branch version\n" for path in files})
+        self.w.push()
+        outcome = self.run_with("CONFLICTING")
+        self.assertEqual((outcome.point, outcome.evidence),
+                         (self.CONFLICT, "README.md\ntests/test_existing.py"))
+
+    def test_failed_base_fetch_keeps_empty_conflict_evidence(self):
+        """A failed base fetch retains the conflict point with empty evidence."""
+        real_git = github.git
+
+        def fail_fetch(*args):
+            if args == ("fetch", "origin", "main"):
+                return subprocess.CompletedProcess(args, 128, "", "fetch failed")
+            return real_git(*args)
+
+        with mock.patch.object(github, "git", side_effect=fail_fetch) as git:
+            outcome = self.run_with("CONFLICTING")
+        self.assertIn(mock.call("fetch", "origin", "main"), git.call_args_list)
+        self.assertFalse(any(call.args[0] == "merge-tree" for call in git.call_args_list))
+        self.assertEqual((outcome.point, outcome.evidence), (self.CONFLICT, ""))
+
+    def test_other_merge_tree_exits_keep_empty_conflict_evidence(self):
+        """Every merge-tree exit except one retains the conflict point with empty evidence."""
+        real_git = github.git
+        for code in (0, 2, 128):
+            with self.subTest(code=code):
+                self.w.git("commit", "--allow-empty", "-m", f"feat: #{N} architect red")
+                self.w.push()
+                def merge_result(*args):
+                    if args[0] == "merge-tree":
+                        return subprocess.CompletedProcess(args, code, "tree-id\nREADME.md\n", "")
+                    return real_git(*args)
+
+                with mock.patch.object(github, "git", side_effect=merge_result) as git:
+                    outcome = self.run_with("CONFLICTING")
+                self.assertTrue(any(call.args[0] == "merge-tree" for call in git.call_args_list))
+                self.assertEqual((outcome.point, outcome.evidence), (self.CONFLICT, ""))
+
+    def test_conflict_inspection_leaves_local_state_untouched(self):
+        """Conflict inspection preserves working files, index contents and local branch tips."""
+        real_git = github.git
+        snapshots = []
+
+        def snapshot():
+            return (self.w.git("status", "--porcelain"), self.w.git("write-tree"),
+                    self.w.git("symbolic-ref", "HEAD"),
+                    self.w.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"),
+                    {str(path.relative_to(self.w.work)): path.read_bytes()
+                     for path in self.w.work.rglob("*")
+                     if path.is_file() and ".git" not in path.relative_to(self.w.work).parts})
+
+        def inspect(*args):
+            if args == ("fetch", "origin", "main"):
+                self.w.write({"staged.txt": "staged\n"})
+                self.w.git("add", "staged.txt")
+                self.w.write({"staged.txt": "unstaged\n", "untracked.txt": "untracked\n"})
+                snapshots.append(snapshot())
+            result = real_git(*args)
+            if args[0] == "merge-tree":
+                snapshots.append(snapshot())
+            return result
+
+        with mock.patch.object(github, "git", side_effect=inspect):
+            self.run_with("CONFLICTING")
+        self.assertEqual(len(snapshots), 2)
+        self.assertEqual(snapshots[0], snapshots[1])
 
 
 class MinorHaltTests(unittest.TestCase):
