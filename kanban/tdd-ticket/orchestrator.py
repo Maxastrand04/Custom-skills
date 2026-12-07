@@ -420,10 +420,12 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     A station's own halt is a hard stop and ends the run as a "halt" naming
     the harness and model it ran on, except on the minor route, where an
     `execute-ticket` halt ends it as "not minor" unless its Point is
-    `tool denied`. A head commit with no CI
-    checks ends it as a "halt" without a retry. Its `point` is
-    `the ticket PR conflicts with <base>` when the PR's `mergeable` state is
-    CONFLICTING, reading an UNKNOWN state again for up to one minute.
+    `tool denied`. A head commit with no CI checks ends it as a "halt"
+    without a retry. When the PR's `mergeable` state is CONFLICTING, reading
+    an UNKNOWN state again for up to one minute, its `point` is
+    `the ticket PR conflicts with <base>` and its `evidence` lists the
+    conflicting file paths, one per line, or is empty when they cannot be
+    computed.
 
     A HarnessHalt from the harness ends the run as a "halt" without a retry
     or validation, naming the station and the harness and model that raised
