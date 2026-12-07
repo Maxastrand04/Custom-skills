@@ -1032,6 +1032,11 @@ class ResumeTests(unittest.TestCase):
         """A resumed run starts on a branch past its architect commit."""
         self.assertNotEqual(self.resume().status, "stop")
 
+    def test_resumed_station_retry_is_credited_from_the_resumed_start(self):
+        """A resumed station's retry is credited with what its first attempt pushed in the resumed run."""
+        self.w.script("refactor-ticket", {"result": "none"}, {"commits": []})
+        self.assertEqual(self.resume().status, "done")
+
     def test_resumed_run_uses_acceptance(self):
         """A resumed run judges the resumed station by the acceptance command."""
         outcome = orc.run(N, BRANCH, "major", orc.Resume(
@@ -1132,6 +1137,22 @@ class RetryTests(unittest.TestCase):
         self.w.script("implement-ticket", {}, {"commits": [{"subject": f"fix: #{N} implement green"}]})
         orc.run(N, BRANCH, "major")
         self.assertEqual([s for s, _ in self.w.stations()].count("implement-ticket"), 2)
+
+    def test_retry_with_no_commits_is_credited_with_the_first_attempts(self):
+        """A retry that commits nothing passes when the first attempt pushed the required commits."""
+        self.w.script("implement-ticket", {"result": "none"}, {"commits": []})
+        self.assertEqual(orc.run(N, BRANCH, "major").status, "done")
+
+    def test_retry_is_validated_from_where_the_station_started(self):
+        """The retry's validation still judges the commits the first attempt pushed."""
+        self.w.script("implement-ticket", {"commits": [{"subject": "wip"}]}, {})
+        outcome = orc.run(N, BRANCH, "major")
+        self.assertIn("commit 'wip'", outcome.evidence)
+
+    def test_next_station_retry_is_credited_from_its_own_start(self):
+        """A later station's retry is credited from that station's start, not an earlier station's."""
+        self.w.script("refactor-ticket", {"result": "none"}, {"commits": []})
+        self.assertEqual(orc.run(N, BRANCH, "major").status, "done")
 
     def test_failing_acceptance_retries_on_opus(self):
         """A failing acceptance command reruns implement-ticket once on opus."""

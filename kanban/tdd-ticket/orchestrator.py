@@ -460,13 +460,14 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
         answers = resume.answers if resumed else ()
         if resumed:
             runner = _Runner(resume.harness, resume.model)
+        # Once per station, so a retry is credited with the commits its first attempt pushed.
+        try:
+            before = github.fetch_head(branch)
+        except RuntimeError as error:
+            return Outcome(status="stop", point=str(error))
         attempt = 0
         while True:
             attempt += 1
-            try:
-                before = github.fetch_head(branch)
-            except RuntimeError as error:
-                return Outcome(status="stop", point=str(error))
             try:
                 result = harness.get(runner.harness, limits[runner.harness]).run(
                     runner.model, session.prompt(station, issue, branch, step, answers))
