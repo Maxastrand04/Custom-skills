@@ -39,6 +39,11 @@ ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
 MERGEABLE_TIMEOUT_SECONDS = 60
 MERGEABLE_POLL_SECONDS = 10
 _MERGE_TREE_CONFLICT_EXIT = 1
+# The step of every merge halt, so no station may use it. See ADR-0024.
+_MERGE_STEP = "merge"
+# How long, and how often, a just-pushed merge commit without checks is read again.
+MERGE_CHECKS_TIMEOUT_SECONDS = 60
+MERGE_CHECKS_POLL_SECONDS = 10
 
 # Per station: (leg words it must write, leg words it may write).
 _STATION_LEGS = {
@@ -122,13 +127,19 @@ def _is_not_minor_halt(level, station, block):
     return level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied"
 
 
-def _acceptance_failures(branch, command):
-    failures = []
+def _checkout_problems(branch):
+    """What keeps the current checkout from standing in for `origin/<branch>`."""
+    problems = []
     if github.git("status", "--porcelain", "--untracked-files=no").stdout.strip():
-        failures.append("uncommitted changes in the project root")
+        problems.append("uncommitted changes in the project root")
     head = github.git("rev-parse", "HEAD").stdout.strip()
     if head != github.git("rev-parse", f"origin/{branch}").stdout.strip():
-        failures.append(f"HEAD is not origin/{branch}")
+        problems.append(f"HEAD is not origin/{branch}")
+    return problems
+
+
+def _acceptance_failures(branch, command):
+    failures = _checkout_problems(branch)
     if failures:
         return failures
     code = _exit_code_within(command, ACCEPTANCE_TIMEOUT_SECONDS)
@@ -166,6 +177,68 @@ def _ci_check(branch):
             for check in checks if check["bucket"] not in ("pass", "skipping")], not checks
 
 
+def _merged_ci_check(branch):
+    """`_ci_check` on a just-pushed merge, giving GitHub time to register its checks."""
+    # shortcut: GitHub could still report the old head's checks right after the push,
+    # compare the PR's head commit if that ever happens.
+    deadline = time.monotonic() + MERGE_CHECKS_TIMEOUT_SECONDS
+    while True:
+        failures, no_checks = _ci_check(branch)
+        if not no_checks or time.monotonic() >= deadline:
+            return failures, no_checks
+        time.sleep(MERGE_CHECKS_POLL_SECONDS)
+
+
+def _base_branch(branch):
+    """The open ticket PR's base, else the default branch (ADR-0025).
+    Raises RuntimeError naming the failed `gh` call."""
+    proc = github.gh("pr", "list", "--head", branch, "--state", "open", "--json", "baseRefName")
+    if proc.returncode:
+        raise RuntimeError(f"gh pr list failed: {github.first_line(proc.stderr)}")
+    prs = json.loads(proc.stdout)
+    return prs[0]["baseRefName"] if prs else github.default_branch()
+
+
+def _merge(issue, branch, base):
+    """Merge `origin/<base>`, which `origin/<branch>` lacks, and push it.
+
+    Returns the Validation that ends the check, or None when the push succeeded.
+    """
+    def halted(point, evidence=""):
+        return Validation(failures=(), no_checks=False, merge_point=point, merge_evidence=evidence)
+
+    problems = _checkout_problems(branch)
+    if problems:
+        return halted(problems[0])
+    proc = github.git("merge", "--no-ff", "-m", f"chore: #{issue} merge {base}", f"origin/{base}")
+    if proc.returncode:
+        paths = github.git("diff", "--name-only", "--diff-filter=U").stdout.strip()
+        github.git("merge", "--abort")
+        if not paths:
+            return halted(f"git merge of {base} failed", github.first_line(proc.stderr))
+        commit = github.git("rev-parse", "--short", f"origin/{base}").stdout.strip()
+        return halted(f"the ticket branch conflicts with {base} at {commit}", paths)
+    proc = github.git("push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    if proc.returncode:
+        return Validation(failures=(f"git push failed: {github.first_line(proc.stderr)}",), no_checks=False)
+    return None
+
+
+def _station_changes(commits):
+    """{path: status} across the station's own commits, netted per path."""
+    log = github.git("log", "--reverse", "--first-parent", "--no-merges", "--no-renames",
+                     "--name-status", "--format=", commits).stdout
+    changes = {}
+    for line in filter(None, log.splitlines()):
+        status, path = line.split("\t", 1)
+        earlier = changes.get(path)
+        if earlier == "A" and status == "D":
+            del changes[path]
+        elif earlier != "A":
+            changes[path] = "M" if earlier == "D" and status == "A" else status
+    return changes
+
+
 def _conflicting_base(branch):
     """The base branch the ticket PR conflicts with, or None when it doesn't.
 
@@ -193,6 +266,28 @@ def _conflicting_files(base, branch):
     if merge.returncode != _MERGE_TREE_CONFLICT_EXIT:
         return ""
     return "\n".join(merge.stdout.splitlines()[1:])
+
+
+def _no_checks_halt(station, runner, branch, step=""):
+    base = _conflicting_base(branch)
+    if base:
+        return _halt(station, runner, f"the ticket PR conflicts with {base}", step=step,
+                     evidence=_conflicting_files(base, branch))
+    return _halt(station, runner, "the ticket PR's head commit has no CI checks", step=step)
+
+
+def _resume_at_merge(station, runner, issue, branch, acceptance):
+    """None when the branch passes without a session, else the halt. See ADR-0024."""
+    verdict = merge_base(station, issue, branch, acceptance)
+    if verdict.merge_point:
+        return _halt(station, runner, verdict.merge_point, step=_MERGE_STEP,
+                     evidence=verdict.merge_evidence)
+    if verdict.no_checks:
+        return _no_checks_halt(station, runner, branch, step=_MERGE_STEP)
+    if verdict.failures:
+        return _halt(station, runner, f"{station} failed validation after the merge",
+                     step=_MERGE_STEP, evidence="; ".join(verdict.failures))
+    return None
 
 
 def _usage():
@@ -509,6 +604,11 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
         answers = resume.answers if resumed else ()
         if resumed:
             runner = _Runner(resume.harness, resume.model)
+        if step == _MERGE_STEP:
+            halted = _resume_at_merge(station, runner, issue, branch, acceptance)
+            if halted:
+                return halted
+            continue
         # Once per station, so a retry is credited with the commits its first attempt pushed.
         try:
             before = github.fetch_head(branch)
@@ -540,12 +640,11 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                 if _is_not_minor_halt(level, station, block):
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
                 return _block_halt(station, runner, block)
+            if verdict.merge_point:
+                return _halt(station, runner, verdict.merge_point, step=_MERGE_STEP,
+                             evidence=verdict.merge_evidence)
             if verdict.no_checks:
-                base = _conflicting_base(branch)
-                if base:
-                    return _halt(station, runner, f"the ticket PR conflicts with {base}",
-                                 evidence=_conflicting_files(base, branch))
-                return _halt(station, runner, "the ticket PR's head commit has no CI checks")
+                return _no_checks_halt(station, runner, branch)
             if not verdict.failures:
                 break
             if attempt == 1:
@@ -644,7 +743,9 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
     if proc.returncode:
         failures.append(f"git fetch failed: {github.first_line(proc.stderr)}")
     required, allowed = _STATION_LEGS[station]
-    subjects = github.git("log", "--reverse", "--format=%s", f"{before}..origin/{branch}").stdout.splitlines()
+    commits = f"{before}..origin/{branch}"
+    subjects = github.git("log", "--reverse", "--first-parent", "--no-merges", "--format=%s",
+                          commits).stdout.splitlines()
     legs = set()
     for subject in subjects:
         match = re.fullmatch(rf"\w+: #{issue} (.+)", subject)
@@ -654,17 +755,8 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
             failures.append(f"commit {subject!r} is not one {station} writes")
     failures.extend(f"no commit for {leg!r}" for leg in sorted(required - legs))
 
-    no_checks = False
-    if acceptance and acceptance.strip() and station in _ACCEPTANCE_STATIONS:
-        failures.extend(_acceptance_failures(branch, acceptance))
-    else:
-        ci_failures, no_checks = _ci_check(branch)
-        failures.extend(ci_failures)
-
-    changes = github.git("diff", "--no-renames", "--name-status", before, f"origin/{branch}").stdout.splitlines()
     deleted = []
-    for change in changes:
-        status, path = change.split("\t", 1)
+    for path, status in _station_changes(commits).items():
         if path.startswith("docs/pcr/"):
             failures.append(f"{path} changed; a PCR belongs to the user")
         elif path.startswith("docs/adr/"):
@@ -684,7 +776,9 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
             if _is_test_path(path) and github.git("cat-file", "-e", f"origin/{default}:{path}").returncode == 0:
                 failures.append(f"deleted base test {path}")
 
-    return Validation(failures=tuple(failures), no_checks=no_checks)
+    if failures:
+        return Validation(failures=tuple(failures), no_checks=False)
+    return merge_base(station, issue, branch, acceptance)
 
 
 def merge_base(station: str, issue: int, branch: str, acceptance: str | None = None) -> Validation:
@@ -742,7 +836,32 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
 
     Raises ValueError for a station `validate` has no checks for.
     """
-    raise NotImplementedError
+    if station not in _STATION_LEGS:
+        raise ValueError(f"no validation for station {station!r}")
+
+    def failed(line):
+        return Validation(failures=(line,), no_checks=False)
+
+    proc = github.git("fetch", "-q", "origin")
+    if proc.returncode:
+        return failed(f"git fetch failed: {github.first_line(proc.stderr)}")
+    try:
+        base = _base_branch(branch)
+    except RuntimeError as error:
+        return failed(str(error))
+    behind = github.git("merge-base", "--is-ancestor", f"origin/{base}", f"origin/{branch}")
+    if behind.returncode not in (0, 1):
+        return failed(f"git merge-base failed: {github.first_line(behind.stderr)}")
+    merged = behind.returncode == 1
+    if merged:
+        ended = _merge(issue, branch, base)
+        if ended:
+            return ended
+
+    if acceptance and acceptance.strip() and station in _ACCEPTANCE_STATIONS:
+        return Validation(failures=tuple(_acceptance_failures(branch, acceptance)), no_checks=False)
+    failures, no_checks = (_merged_ci_check if merged else _ci_check)(branch)
+    return Validation(failures=tuple(failures), no_checks=no_checks)
 
 
 def main(argv: list[str]) -> int:
