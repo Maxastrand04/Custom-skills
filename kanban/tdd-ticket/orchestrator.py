@@ -412,10 +412,16 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     harness and that harness's limits, calling `run` with the setting's
     model and a prompt opening with the station's slash command and the
     line `Option: orchestrated`. The run never checks which harness it is.
-    After each station but pr-ticket, `validate` checks the branch. A
-    station that fails validation reruns once, on its setting's rerun
-    harness and rerun model, at the step its result block named. A second
-    failure ends the run as a "halt" naming the rerun harness and model.
+    After each station but pr-ticket, `validate` checks the branch, which
+    brings it up to date with its base through `merge_base` once the
+    station's own checks pass. A station that fails validation reruns once,
+    on its setting's rerun harness and rerun model, at the step its result
+    block named. A second failure ends the run as a "halt" naming the rerun
+    harness and model.
+
+    A merge halt from `validate` ends the run as a "halt" without a retry,
+    its `step` `merge`, its `point` and `evidence` the merge halt's, naming
+    the harness and model the station ran on. See ADR-0024.
 
     A station's own halt is a hard stop and ends the run as a "halt" naming
     the harness and model it ran on, except on the minor route, where an
@@ -449,7 +455,12 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     With `resume`, the run skips the stations before `resume.station`, starts
     that station at `resume.step` on `resume.harness` and `resume.model` with
     every answer in its prompt, and carries on with the rest of the route as
-    normal. The settings file is still read and checked in full for the
+    normal. A `resume.step` of `merge` starts no session for
+    `resume.station`. The run calls `merge_base` for it instead, as though
+    the station had just passed its own checks, and carries on with the
+    next station when that passes. Any failure there, a merge halt or a
+    failed acceptance or CI check, ends the run as a "halt" at step `merge`
+    on `resume.harness` and `resume.model`, without a retry. The settings file is still read and checked in full for the
     route, and its rerun harness and model still apply if the resumed
     station fails validation. A `resume.harness` no harness piece exists for,
     or one not installed, ends the run as "stop".
@@ -548,25 +559,38 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
 
 @dataclass(frozen=True)
 class Validation:
-    """What `validate` found. The station passed when `failures` is empty and
-    `no_checks` is False.
+    """What `validate` or `merge_base` found. The station passed when
+    `failures` is empty, `no_checks` is False and `merge_point` is "".
 
     `failures` holds one line per failed check, in the order checked.
     `no_checks` is True when the head commit has no CI checks at all, which
     `run` ends as a halt rather than a retry.
+    `merge_point` is the point of a merge halt, which `run` ends as a halt
+    at step `merge` rather than a retry, or "" when there was none.
+    `merge_evidence` is its evidence, or "". A merge halt comes with no
+    failure lines and `no_checks` False, since nothing after it runs.
     """
 
     failures: tuple[str, ...]
     no_checks: bool
+    merge_point: str = ""
+    merge_evidence: str = ""
 
 
 def validate(station: str, issue: int, branch: str, before: str, result: str,
              acceptance: str | None = None) -> Validation:
-    """Check what one station left behind, from git, GitHub and its result.
+    """Check what one station left behind, from git, GitHub and its result,
+    and bring the branch up to date with its base once its own checks pass.
 
     `before` is the commit `origin/<branch>` pointed at when the station
     started. `result` is the session's final message, or "" when it crashed
     or spent its cap. `acceptance` is the command `run` got, or None.
+
+    The station's commits are the non-merge commits on the first-parent
+    chain of `before..origin/<branch>`. A merge commit, and every commit a
+    merge brought in, is never one of them, whoever made the merge, so a
+    merge from the base branch never fails the commits, records or base
+    tests check. See ADR-0023.
 
     Checks, in this order:
 
@@ -574,7 +598,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
        `subagent-prompt.md`, its `Station` line names `station`, and its
        `Result` line is `green` or `halt`. A well-formed `halt` block passes
        here and skips every later check, since `run` treats it as a hard stop.
-    2. **Commits.** Fetches `origin`. Every commit in `before..origin/<branch>`
+    2. **Commits.** Fetches `origin`. Every one of the station's commits
        has the subject `<type>: #<issue> <leg words>` with leg words the
        station may write, and the station's required commits are among them:
 
@@ -588,32 +612,18 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
          `smells and records` and `spec drift`.
 
        A commit on the local branch but not on `origin` fails this check.
-    3. **Acceptance or CI.** For implement-ticket and refactor-ticket with an
-       `acceptance` command, the acceptance check runs and CI is never read,
-       so `no_checks` stays False. Otherwise, the CI check runs.
-
-       - **Acceptance.** Fails with `uncommitted changes in the project root`
-         when a tracked file in the current directory's checkout differs
-         from `HEAD`, and with `HEAD is not origin/<branch>` when the two
-         commits differ. Either one skips the command. Otherwise runs
-         `acceptance` through the shell in the current directory, its output
-         discarded. Exit 0 passes. Any other exit fails with
-         `acceptance command exited <code>`, and a command still running
-         after `ACCEPTANCE_TIMEOUT_SECONDS` is killed and fails with
-         `acceptance command still running after <minutes> minutes`.
-         Untracked files don't count as changes.
-       - **CI.** Waits for every check on the ticket PR's head commit to
-         finish. Any check that ends in anything but success or skipped
-         fails, and so does a check still pending after 30 minutes. No
-         checks at all sets `no_checks` and adds no failure line.
-    4. **Records.** No file under `docs/adr/` or `docs/pcr/` changed in
-       `before..origin/<branch>`, except a new ADR carrying `**Status:** found`
-       written by refactor-ticket, review-diff or execute-ticket.
-    5. **Base tests.** No file deleted in `before..origin/<branch>` that
-       exists on the repo's default branch and is a test file: under a
-       `test`, `tests` or `__tests__` directory, or named `test_*`, `*_test.*`,
-       `*.test.*` or `*.spec.*`. A test removed from inside a file that stays
-       is not caught.
+    3. **Records.** No station commit changed a file under `docs/adr/` or
+       `docs/pcr/`, except a new ADR carrying `**Status:** found` written by
+       refactor-ticket, review-diff or execute-ticket.
+    4. **Base tests.** No station commit deleted a file that exists on the
+       repo's default branch and is a test file: under a `test`, `tests` or
+       `__tests__` directory, or named `test_*`, `*_test.*`, `*.test.*` or
+       `*.spec.*`. A test removed from inside a file that stays is not
+       caught.
+    5. **Merge, then acceptance or CI.** Only when checks 1 to 4 added no
+       failure line: returns what `merge_base(station, issue, branch,
+       acceptance)` returns, its failure lines added after none. When they
+       did add one, nothing is merged and neither acceptance nor CI runs.
 
     Raises ValueError for a station not listed above.
     """
@@ -675,6 +685,64 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
                 failures.append(f"deleted base test {path}")
 
     return Validation(failures=tuple(failures), no_checks=no_checks)
+
+
+def merge_base(station: str, issue: int, branch: str, acceptance: str | None = None) -> Validation:
+    """Bring `origin/<branch>` up to date with its base, then judge the result.
+
+    `validate` calls this once a station passes its own checks, and `run`
+    calls it in the station's place on a resume at step `merge`.
+    `acceptance` is the command `run` got, or None.
+
+    The base is the open ticket PR's base branch, or the repo's default
+    branch when `branch` has no open PR. See ADR-0025.
+
+    1. **Fetch.** Fetches `origin`. A failed fetch fails with
+       `git fetch failed: <first line of stderr>`, and nothing later runs.
+    2. **Merge.** When `origin/<base>` is already in `origin/<branch>`'s
+       history, nothing is merged and no commit is made. Otherwise, in the
+       current directory's checkout, in this order:
+
+       - A tracked file that differs from `HEAD` is a merge halt with the
+         point `uncommitted changes in the project root` and no evidence.
+         Untracked files don't count. Nothing is merged.
+       - A `HEAD` that isn't `origin/<branch>` is a merge halt with the
+         point `HEAD is not origin/<branch>` and no evidence. Nothing is
+         merged.
+       - A merge that conflicts is aborted, leaving the checkout and
+         `origin/<branch>` as they were. It is a merge halt with the point
+         `the ticket branch conflicts with <base> at <base commit>`, the
+         base commit as `git rev-parse --short` prints it, and the
+         conflicting paths as evidence, one per line.
+       - A clean merge becomes one merge commit whose first parent is the
+         station's head and whose subject is `chore: #<issue> merge <base>`
+         (ADR-0026), pushed to `origin/<branch>`. A failed push fails with
+         `git push failed: <first line of stderr>`.
+
+       A merge halt or a failure skips step 3.
+    3. **Acceptance or CI**, on whatever `origin/<branch>` now points at.
+       For implement-ticket and refactor-ticket with an `acceptance`
+       command, the acceptance check runs and CI is never read, so
+       `no_checks` stays False. Otherwise, the CI check runs.
+
+       - **Acceptance.** Fails with `uncommitted changes in the project root`
+         when a tracked file in the current directory's checkout differs
+         from `HEAD`, and with `HEAD is not origin/<branch>` when the two
+         commits differ. Either one skips the command. Otherwise runs
+         `acceptance` through the shell in the current directory, its output
+         discarded. Exit 0 passes. Any other exit fails with
+         `acceptance command exited <code>`, and a command still running
+         after `ACCEPTANCE_TIMEOUT_SECONDS` is killed and fails with
+         `acceptance command still running after <minutes> minutes`.
+         Untracked files don't count as changes.
+       - **CI.** Waits for every check on the ticket PR's head commit to
+         finish. Any check that ends in anything but success or skipped
+         fails, and so does a check still pending after 30 minutes. No
+         checks at all sets `no_checks` and adds no failure line.
+
+    Raises ValueError for a station `validate` has no checks for.
+    """
+    raise NotImplementedError
 
 
 def main(argv: list[str]) -> int:

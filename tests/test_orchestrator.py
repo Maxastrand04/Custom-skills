@@ -276,7 +276,7 @@ class World:
         self.state = {
             "issue": {"number": N, "title": "feat: Add widgets", "body": SPEC_BODY, "state": "OPEN",
                       "labels": [{"name": "ticket:task"}, {"name": "effort:major"}], "comments": []},
-            "prs": {BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL}]},
+            "prs": {BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL, "baseRefName": "main"}]},
             "checks": {"*": PASS},
             "claude": {},
             "calls": {},
