@@ -398,26 +398,9 @@ def setup(issue: int, branch: str) -> str | None:
 def _set_up(issue, branch):
     """`setup`'s steps. Raises RuntimeError with the line `setup` returns."""
     default = github.default_branch()
-    # Pruned, so a branch deleted on origin isn't mistaken for one still there.
-    _checked(github.git, "fetch", "-q", "--prune", "origin")
-    exists = not github.git("rev-parse", "--verify", "-q", f"origin/{branch}").returncode
-    parent = f"origin/{branch}" if exists else f"origin/{default}"
-    start = f"chore: #{issue} start"
-    if start not in _checked(github.git, "log", "--format=%s", f"origin/{default}..{parent}").splitlines():
-        # commit-tree builds the empty commit without a checkout.
-        commit = _checked(github.git, "commit-tree", f"{parent}^{{tree}}", "-p", parent,
-                          "-m", start, "-m", f"Issue: #{issue}").strip()
-        _checked(github.git, "push", "-q", "origin", f"{commit}:refs/heads/{branch}")
-
+    _push_start_commit(issue, branch, default)
     ticket = json.loads(_checked(github.gh, "issue", "view", str(issue), "--json", "title,comments"))
-    prs = json.loads(_checked(github.gh, "pr", "list", "--head", branch,
-                              "--state", "open", "--json", "number,url"))
-    if prs:
-        url = prs[0]["url"]
-    else:
-        url = _checked(github.gh, "pr", "create", "--draft", "--head", branch, "--base", default,
-                       "--title", ticket["title"],
-                       "--body", f"{_DRAFT_NOTE}\n\nCloses #{issue}\n").strip().splitlines()[-1]
+    url = _open_ticket_pr(issue, branch, default, ticket["title"])
 
     link = f"Ticket PR: {url}"
     if not any(c["body"].strip() == link for c in ticket["comments"]):
@@ -426,6 +409,38 @@ def _set_up(issue, branch):
     comments = json.loads(_checked(github.gh, "pr", "view", url, "--json", "comments"))["comments"]
     if not any(c["body"].splitlines()[:1] == [_DECISIONS_HEADING] for c in comments):
         _checked(github.gh, "pr", "comment", url, "--body", _DECISIONS_HEADING)
+
+
+def _push_start_commit(issue, branch, default):
+    """Give `origin/<branch>` its empty `chore: #<issue> start` commit, unless it holds one.
+
+    Fetches origin with pruning first, so a branch deleted on origin counts
+    as missing and the commit lands on `origin/<default>`. Never touches the
+    local checkout. Raises RuntimeError naming the failed command.
+    """
+    _checked(github.git, "fetch", "-q", "--prune", "origin")
+    exists = not github.git("rev-parse", "--verify", "-q", f"origin/{branch}").returncode
+    parent = f"origin/{branch}" if exists else f"origin/{default}"
+    start = f"chore: #{issue} start"
+    if start in _checked(github.git, "log", "--format=%s", f"origin/{default}..{parent}").splitlines():
+        return
+    commit = _checked(github.git, "commit-tree", f"{parent}^{{tree}}", "-p", parent,
+                      "-m", start, "-m", f"Issue: #{issue}").strip()
+    _checked(github.git, "push", "-q", "origin", f"{commit}:refs/heads/{branch}")
+
+
+def _open_ticket_pr(issue, branch, default, title):
+    """The URL of `<branch>`'s open PR, opening a draft ticket PR titled `title` when none is.
+
+    Raises RuntimeError naming the failed command.
+    """
+    prs = json.loads(_checked(github.gh, "pr", "list", "--head", branch,
+                              "--state", "open", "--json", "number,url"))
+    if prs:
+        return prs[0]["url"]
+    return _checked(github.gh, "pr", "create", "--draft", "--head", branch, "--base", default,
+                    "--title", title,
+                    "--body", f"{_DRAFT_NOTE}\n\nCloses #{issue}\n").strip().splitlines()[-1]
 
 
 @dataclass(frozen=True)
