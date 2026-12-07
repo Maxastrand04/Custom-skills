@@ -38,6 +38,7 @@ ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
 # How long, and how often, an UNKNOWN mergeable state is read again.
 MERGEABLE_TIMEOUT_SECONDS = 60
 MERGEABLE_POLL_SECONDS = 10
+_MERGE_TREE_CONFLICT_EXIT = 1
 
 # Per station: (leg words it must write, leg words it may write).
 _STATION_LEGS = {
@@ -184,11 +185,12 @@ def _conflicting_base(branch):
 
 
 def _conflicting_files(base, branch):
+    """Conflicting paths between origin's base and branch, or empty evidence on failure."""
     if github.git("fetch", "origin", base).returncode:
         return ""
     merge = github.git("merge-tree", "--write-tree", "--name-only", "--no-messages",
                        f"origin/{base}", branch)
-    if merge.returncode != 1:
+    if merge.returncode != _MERGE_TREE_CONFLICT_EXIT:
         return ""
     return "\n".join(merge.stdout.splitlines()[1:])
 
