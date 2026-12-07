@@ -129,7 +129,9 @@ class Claude:
           tool denied by a rule in `DISALLOWED_TOOLS`, such as `rm`, is not
           a halt, since those rules steer a station to the allowed form.
         """
-        guidance = permissions.guidance(permissions.ALLOWED_TOOLS, permissions.DISALLOWED_TOOLS)
+        guidance = permissions.guidance(
+            permissions.ALLOWED_TOOLS, permissions.DISALLOWED_TOOLS, permissions.READ_DIRS
+        )
         try:
             proc = subprocess.run(
                 ["claude", "-p", "--model", model, "--max-budget-usd", self._budget,

@@ -53,6 +53,15 @@ class GuidanceTests(unittest.TestCase):
         text = guidance(("Bash(frobnicate:*)", "Bash(frobnicate:*)"), {})
         self.assertEqual(text.count("frobnicate"), 1)
 
+    def test_names_the_project_as_readable(self):
+        self.assertIn("- the project", guidance((), {}, ()))
+
+    def test_names_an_added_readable_folder(self):
+        self.assertIn("- /var/data", guidance((), {}, ("/var/data",)))
+
+    def test_lists_only_the_added_folders_it_is_given(self):
+        self.assertNotIn("/tmp", guidance((), {}, ()))
+
     def test_names_a_file_a_read_rule_allows(self):
         self.assertIn("~/.claude/glossary.md", guidance(("Read(~/.claude/glossary.md)",), {}))
 
@@ -66,7 +75,7 @@ class GuidanceTests(unittest.TestCase):
         self.assertIn("Edit", guidance(("Edit(./**)",), {}))
 
     def test_calls_the_dot_folder_the_project(self):
-        self.assertIn("- the project", guidance(("Edit(./**)",), {}))
+        self.assertIn("- the project, with Edit", guidance(("Edit(./**)",), {}))
 
     def test_names_a_deny_rule(self):
         self.assertIn("zap", guidance((), {"Bash(zap:*)": "`other`"}))
@@ -96,6 +105,17 @@ class GuidanceTests(unittest.TestCase):
     def test_a_removed_rule_leaves_the_guidance(self):
         allowed = tuple(r for r in permissions.ALLOWED_TOOLS if r != "Bash(git blame:*)")
         self.assertNotIn("git blame", guidance(allowed, permissions.DISALLOWED_TOOLS))
+
+    def test_names_every_read_dir(self):
+        text = guidance()
+        for folder in permissions.READ_DIRS:
+            with self.subTest(folder=folder):
+                self.assertIn(f"- {folder}", text)
+
+    def test_added_dirs_includes_every_read_dir(self):
+        for folder in permissions.READ_DIRS:
+            with self.subTest(folder=folder):
+                self.assertIn(folder, permissions.ADDED_DIRS)
 
     def test_names_every_allowed_bash_prefix(self):
         text = guidance()

@@ -8,7 +8,13 @@ included. Never add one to a repo's .claude/settings.json for it. See ADR-0018.
 import os
 
 
-def added_dirs(skills="~/.claude/skills"):
+SKILLS_DIR = "~/.claude/skills"
+# Extra folders a station may read beside the project.
+# /tmp is a station's scratch space: comment bodies, checkouts of older commits.
+READ_DIRS = (SKILLS_DIR, "/tmp")
+
+
+def added_dirs(skills=SKILLS_DIR):
     """Folders a station reads beside the project, passed as `--add-dir`.
 
     Installed skills sit outside the project, and a skill reads its siblings'
@@ -23,8 +29,7 @@ def added_dirs(skills="~/.claude/skills"):
     return (skills, *(os.path.realpath(p) for p in links if os.path.islink(p)))
 
 
-# /tmp is a station's scratch space: comment bodies, checkouts of older commits.
-ADDED_DIRS = (*added_dirs(), "/tmp")
+ADDED_DIRS = (*added_dirs(SKILLS_DIR), *(folder for folder in READ_DIRS if folder != SKILLS_DIR))
 
 ALLOWED_TOOLS = (
     # Skills and pr-ticket's fresh subagent.
@@ -85,18 +90,20 @@ def rule_folder(body):
     return body.removesuffix("/**").replace("//", "/", 1)
 
 
-def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS):
+def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS):
     """The text a Claude station session gets before its prompt, telling it
     what it may run.
 
-    `allowed` is a sequence of allow rules and `disallowed` a mapping of deny
-    rule to the allowed form to use instead, both spelled as `claude
-    --allowedTools` spells them. The text names, each once:
+    `allowed` is a sequence of allow rules, `disallowed` a mapping of deny
+    rule to the allowed form to use instead (both spelled as `claude
+    --allowedTools` spells them), and `added` a sequence of extra readable
+    folders outside the project. The text names, each once:
 
     - every tool an allow rule names by name alone, such as `Skill`;
     - every Bash command prefix, as the command a station types, such as
       `git status` for `Bash(git status:*)`;
-    - every file an allow rule lets a station read;
+    - the project, every folder in `added`, and every file an allow rule lets
+      a station read;
     - every folder a Write or Edit rule lets a station change, the project
       for `./**` and the absolute folder for a `//` body, such as `/tmp`;
     - every deny rule, beside the allowed form from `disallowed`.
@@ -105,8 +112,8 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS):
     project root, never to `cd` into a subfolder, and to read files with the
     file tools.
 
-    Reads nothing but its arguments, so a rule edited in either list shows
-    up in the next call.
+    Reads nothing but its arguments, so a rule or folder edited in its inputs
+    shows up in the next call.
 
     Raises ValueError naming the rule when a deny rule's allowed form is
     empty.
@@ -137,7 +144,7 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS):
     section("Tools you may use:", tools)
     section("Bash commands you may run, with any arguments after them. A `*` stands for any text:",
             [f"`{command}`" for command in commands])
-    section("Files you may read:", reads)
+    section("Files and folders you may read:", ["the project", *added, *reads])
     section("Folders you may change:",
             [f"{folder}, with {' and '.join(dict.fromkeys(names))}" for folder, names in folders.items()])
 
