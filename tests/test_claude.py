@@ -1,5 +1,6 @@
 """Tests for the Claude Code harness, run against the orchestrator tests' fake `claude`."""
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -8,8 +9,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_orchestrator import World, denial  # noqa: E402
 
+from lib import permissions  # noqa: E402
 from lib.claude import Claude  # noqa: E402
 from lib.harness import HarnessHalt  # noqa: E402
+from lib.permissions import guidance  # noqa: E402
 
 
 class LimitsTests(unittest.TestCase):
@@ -127,6 +130,56 @@ class RunTests(unittest.TestCase):
         """A rule with no brackets covers every request for its tool."""
         self.deny(denial("AskUserQuestion"))
         self.assertIn("Station", self.run_station())
+
+
+class SessionFlagsTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        Claude({"budget_usd": 5}).run("sonnet", "implement-ticket")
+        self.argv = self.w.claude_calls()[-1]["argv"]
+
+    def tools(self):
+        """Every tool named after `--tools`, comma or space separated, or None without the flag."""
+        if "--tools" not in self.argv:
+            return None
+        names = []
+        for arg in self.argv[self.argv.index("--tools") + 1:]:
+            if arg.startswith("-"):
+                break
+            names += [n for n in re.split(r"[,\s]+", arg) if n]
+        return set(names)
+
+    def test_the_session_gets_the_guidance_in_its_system_prompt(self):
+        """`run` adds the harness's guidance to the session's system prompt."""
+        self.assertIn("--append-system-prompt", self.argv)
+        self.assertEqual(self.argv[self.argv.index("--append-system-prompt") + 1], guidance())
+
+    def test_an_unallowed_tool_is_absent(self):
+        """WebFetch, which no allow rule covers, is not among the session's tools."""
+        self.assertNotIn("WebFetch", self.tools() or {"WebFetch"})
+
+    def test_a_tool_only_a_deny_rule_names_is_absent(self):
+        """AskUserQuestion, which only a deny rule names, is not among the session's tools."""
+        self.assertNotIn("AskUserQuestion", self.tools() or {"AskUserQuestion"})
+
+    def test_every_tool_an_allow_rule_names_is_present(self):
+        """Every tool some allow rule names is among the session's tools."""
+        tools = self.tools() or set()
+        for name in {rule.partition("(")[0] for rule in permissions.ALLOWED_TOOLS}:
+            with self.subTest(tool=name):
+                self.assertIn(name, tools)
+
+    def test_the_read_only_project_tools_are_present(self):
+        """Read, Glob and Grep stay, since Claude Code allows them in the project without a rule."""
+        tools = self.tools() or set()
+        for name in ("Read", "Glob", "Grep"):
+            with self.subTest(tool=name):
+                self.assertIn(name, tools)
+
+    def test_the_session_ignores_configured_mcp_servers(self):
+        """`run` starts the session with `--strict-mcp-config`, so the user's MCP servers stay out."""
+        self.assertIn("--strict-mcp-config", self.argv)
 
 
 if __name__ == "__main__":

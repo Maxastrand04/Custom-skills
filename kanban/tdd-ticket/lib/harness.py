@@ -41,6 +41,10 @@ class Harness(Protocol):
         """Start one headless run of `prompt` on `model`, spelled as this
         harness spells it, in the current directory, and wait for it.
 
+        The session starts with guidance the harness builds from its own
+        allow and deny lists, naming what the station may run, and sees no
+        tool those lists don't allow.
+
         Returns the session's final message, or "" when the session crashed
         or hit the harness's limit.
 

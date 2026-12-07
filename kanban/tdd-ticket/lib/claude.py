@@ -18,6 +18,9 @@ from lib.harness import HarnessHalt
 # The API error status `claude -p` reports for a model it rejects.
 _MODEL_NOT_FOUND = 404
 
+# Claude Code allows these in the project without a rule.
+_PROJECT_READ_TOOLS = ("Read", "Glob", "Grep")
+
 # Quoted and escaped text is matched first, so only a bare separator is captured.
 _SHELL = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(&&|\|\||[;|\n]|(?<![<>])&(?![>&]))""")
 
@@ -45,26 +48,28 @@ def _under(path, folder):
     return os.path.commonpath([path, folder]) == folder
 
 
-def _folder(body):
-    """The folder a path rule's body covers: `./**` is the project, `//tmp/**` the absolute `/tmp`."""
-    return body.removesuffix("/**").replace("//", "/", 1)
+def _session_tools():
+    """The tools a session starts with, comma-joined for `--tools`: every tool
+    an allow rule names, then the project read tools."""
+    named = (permissions.parse_rule(rule)[0] for rule in permissions.ALLOWED_TOOLS)
+    return ",".join(dict.fromkeys((*named, *_PROJECT_READ_TOOLS)))
 
 
 def _listed(tool, tool_input):
     """True when a rule on the allow or deny list covers this request."""
     bodies = []
-    for rule in permissions.ALLOWED_TOOLS + permissions.DISALLOWED_TOOLS:
-        name, bracket, body = rule.partition("(")
+    for rule in (*permissions.ALLOWED_TOOLS, *permissions.DISALLOWED_TOOLS):
+        name, body = permissions.parse_rule(rule)
         if name != tool:
             continue
-        if not bracket:
+        if body is None:
             return True
-        bodies.append(body[:-1])
+        bodies.append(body)
     if tool == "Bash":
         return all(any(_covers(body, command) for body in bodies)
                    for command in _commands(tool_input.get("command", "")))
     path = tool_input.get("file_path")
-    return bool(path) and any(_under(path, _folder(body)) for body in bodies)
+    return bool(path) and any(_under(path, permissions.rule_folder(body)) for body in bodies)
 
 
 def _asked(denial):
@@ -104,6 +109,13 @@ class Claude:
         `permissions.ALLOWED_TOOLS` and `DISALLOWED_TOOLS` as its lists.
         Nothing asks for approval, so a tool on neither list is denied.
 
+        The session starts with `permissions.guidance()` added to its system
+        prompt, read fresh on every call. Its only tools are the built-in
+        tools some rule in `ALLOWED_TOOLS` names, plus Read, Glob and Grep,
+        which Claude Code allows in the project without a rule. It loads no
+        MCP server, so no MCP tool reaches it, whatever the user's or the
+        project's settings configure.
+
         Returns the session's final message, or "" when the session crashed
         or spent its cap.
 
@@ -117,9 +129,14 @@ class Claude:
           tool denied by a rule in `DISALLOWED_TOOLS`, such as `rm`, is not
           a halt, since those rules steer a station to the allowed form.
         """
+        guidance = permissions.guidance(
+            permissions.ALLOWED_TOOLS, permissions.DISALLOWED_TOOLS, permissions.READ_DIRS
+        )
         try:
             proc = subprocess.run(
                 ["claude", "-p", "--model", model, "--max-budget-usd", self._budget,
+                 "--tools", _session_tools(),"--strict-mcp-config",
+                 "--append-system-prompt", guidance,
                  *(arg for folder in permissions.ADDED_DIRS for arg in ("--add-dir", folder)),
                  "--allowedTools", *permissions.ALLOWED_TOOLS,
                  "--disallowedTools", *permissions.DISALLOWED_TOOLS,

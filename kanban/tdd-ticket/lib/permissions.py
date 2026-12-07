@@ -8,7 +8,13 @@ included. Never add one to a repo's .claude/settings.json for it. See ADR-0018.
 import os
 
 
-def added_dirs(skills="~/.claude/skills"):
+SKILLS_DIR = "~/.claude/skills"
+# Extra folders a station may read beside the project.
+# /tmp is a station's scratch space: comment bodies, checkouts of older commits.
+READ_DIRS = (SKILLS_DIR, "/tmp")
+
+
+def added_dirs(skills=SKILLS_DIR):
     """Folders a station reads beside the project, passed as `--add-dir`.
 
     Installed skills sit outside the project, and a skill reads its siblings'
@@ -23,8 +29,7 @@ def added_dirs(skills="~/.claude/skills"):
     return (skills, *(os.path.realpath(p) for p in links if os.path.islink(p)))
 
 
-# /tmp is a station's scratch space: comment bodies, checkouts of older commits.
-ADDED_DIRS = (*added_dirs(), "/tmp")
+ADDED_DIRS = (*added_dirs(SKILLS_DIR), *(folder for folder in READ_DIRS if folder != SKILLS_DIR))
 
 ALLOWED_TOOLS = (
     # Skills and pr-ticket's fresh subagent.
@@ -58,10 +63,96 @@ ALLOWED_TOOLS = (
 )
 
 # Deny wins over allow, so these cut the dangerous forms out of `git push:*`.
-DISALLOWED_TOOLS = (
-    "Bash(git push --force:*)", "Bash(git push -f:*)",
-    "Bash(git push --force-with-lease:*)", "Bash(git push --delete:*)",
-    "AskUserQuestion",
+# Each deny rule maps to the allowed form a station uses instead, which
+# `guidance` hands to every session.
+DISALLOWED_TOOLS = {
+    "Bash(git push --force:*)": "a plain `git push`; a rejected push is a halt",
+    "Bash(git push -f:*)": "a plain `git push`; a rejected push is a halt",
+    "Bash(git push --force-with-lease:*)": "a plain `git push`; a rejected push is a halt",
+    "Bash(git push --delete:*)": "nothing; leave remote branches alone",
+    "AskUserQuestion": "a halt block, since nobody reads the session",
     # Deletes go through `git rm`, which a commit records and the PR shows.
-    "Bash(rm:*)",
-)
+    "Bash(rm:*)": "`git rm`",
+}
+
+
+def parse_rule(rule):
+    """A rule's tool name and bracketed body, such as `("Bash", "git status:*")`
+    for `Bash(git status:*)`. The body is None for a rule that names a tool
+    alone, such as `Skill`."""
+    name, bracket, body = rule.partition("(")
+    return name, body[:-1] if bracket else None
+
+
+def rule_folder(body):
+    """The folder a path rule's body covers: `.` for `./**`, the project,
+    and the absolute `/tmp` for `//tmp/**`."""
+    return body.removesuffix("/**").replace("//", "/", 1)
+
+
+def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS):
+    """The text a Claude station session gets before its prompt, telling it
+    what it may run.
+
+    `allowed` is a sequence of allow rules, `disallowed` a mapping of deny
+    rule to the allowed form to use instead (both spelled as `claude
+    --allowedTools` spells them), and `added` a sequence of extra readable
+    folders outside the project. The text names, each once:
+
+    - every tool an allow rule names by name alone, such as `Skill`;
+    - every Bash command prefix, as the command a station types, such as
+      `git status` for `Bash(git status:*)`;
+    - the project, every folder in `added`, and every file an allow rule lets
+      a station read;
+    - every folder a Write or Edit rule lets a station change, the project
+      for `./**` and the absolute folder for a `//` body, such as `/tmp`;
+    - every deny rule, beside the allowed form from `disallowed`.
+
+    It also says, whatever the lists hold, to run every command from the
+    project root, never to `cd` into a subfolder, and to read files with the
+    file tools.
+
+    Reads nothing but its arguments, so a rule or folder edited in its inputs
+    shows up in the next call.
+
+    Raises ValueError naming the rule when a deny rule's allowed form is
+    empty.
+    """
+    tools, commands, reads, folders = [], [], [], {}
+    for rule in allowed:
+        name, body = parse_rule(rule)
+        if body is None:
+            tools.append(name)
+        elif name == "Bash":
+            commands.append(body.removesuffix(":*"))
+        elif name == "Read":
+            reads.append(body)
+        else:
+            folder = rule_folder(body)
+            folders.setdefault("the project" if folder == "." else folder, []).append(name)
+
+    lines = [
+        "Nobody can approve a request in this session. Use only what is listed here.",
+        "Run every command from the project root, one command per call. Never `cd` into a subfolder.",
+        "Read files with the file tools (Read, Glob, Grep), not with shell commands.",
+    ]
+
+    def section(title, items):
+        if items:
+            lines.extend(["", title, *(f"- {item}" for item in dict.fromkeys(items))])
+
+    section("Tools you may use:", tools)
+    section("Bash commands you may run, with any arguments after them. A `*` stands for any text:",
+            [f"`{command}`" for command in commands])
+    section("Files and folders you may read:", ["the project", *added, *reads])
+    section("Folders you may change:",
+            [f"{folder}, with {' and '.join(dict.fromkeys(names))}" for folder, names in folders.items()])
+
+    denied = []
+    for rule, instead in disallowed.items():
+        if not instead:
+            raise ValueError(f"deny rule {rule} has no allowed form")
+        name, body = parse_rule(rule)
+        denied.append(f"`{name if body is None else body.removesuffix(':*')}`: use {instead}")
+    section("Denied, each with what to use instead:", denied)
+    return "\n".join(lines)
