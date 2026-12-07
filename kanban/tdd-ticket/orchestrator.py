@@ -184,10 +184,11 @@ def _conflicting_base(branch):
 
 
 def _conflicting_files(base, branch):
-    github.git("fetch", "origin", base)
+    if github.git("fetch", "origin", base).returncode:
+        return ""
     merge = github.git("merge-tree", "--write-tree", "--name-only", "--no-messages",
                        f"origin/{base}", branch)
-    return merge.stdout
+    return "\n".join(merge.stdout.splitlines()[1:])
 
 
 def _usage():
