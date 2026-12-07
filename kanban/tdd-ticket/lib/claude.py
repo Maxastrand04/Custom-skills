@@ -53,7 +53,7 @@ def _folder(body):
 def _listed(tool, tool_input):
     """True when a rule on the allow or deny list covers this request."""
     bodies = []
-    for rule in permissions.ALLOWED_TOOLS + permissions.DISALLOWED_TOOLS:
+    for rule in (*permissions.ALLOWED_TOOLS, *permissions.DISALLOWED_TOOLS):
         name, bracket, body = rule.partition("(")
         if name != tool:
             continue
@@ -103,6 +103,13 @@ class Claude:
         spending cap, `permissions.ADDED_DIRS` as added folders, and
         `permissions.ALLOWED_TOOLS` and `DISALLOWED_TOOLS` as its lists.
         Nothing asks for approval, so a tool on neither list is denied.
+
+        The session starts with `permissions.guidance()` added to its system
+        prompt, read fresh on every call. Its only tools are the built-in
+        tools some rule in `ALLOWED_TOOLS` names, plus Read, Glob and Grep,
+        which Claude Code allows in the project without a rule. It loads no
+        MCP server, so no MCP tool reaches it, whatever the user's or the
+        project's settings configure.
 
         Returns the session's final message, or "" when the session crashed
         or spent its cap.

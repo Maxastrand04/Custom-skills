@@ -58,10 +58,43 @@ ALLOWED_TOOLS = (
 )
 
 # Deny wins over allow, so these cut the dangerous forms out of `git push:*`.
-DISALLOWED_TOOLS = (
-    "Bash(git push --force:*)", "Bash(git push -f:*)",
-    "Bash(git push --force-with-lease:*)", "Bash(git push --delete:*)",
-    "AskUserQuestion",
+# Each deny rule maps to the allowed form a station uses instead, which
+# `guidance` hands to every session.
+DISALLOWED_TOOLS = {
+    "Bash(git push --force:*)": "a plain `git push`; a rejected push is a halt",
+    "Bash(git push -f:*)": "a plain `git push`; a rejected push is a halt",
+    "Bash(git push --force-with-lease:*)": "a plain `git push`; a rejected push is a halt",
+    "Bash(git push --delete:*)": "nothing; leave remote branches alone",
+    "AskUserQuestion": "a halt block, since nobody reads the session",
     # Deletes go through `git rm`, which a commit records and the PR shows.
-    "Bash(rm:*)",
-)
+    "Bash(rm:*)": "`git rm`",
+}
+
+
+def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS):
+    """The text a Claude station session gets before its prompt, telling it
+    what it may run.
+
+    `allowed` is a sequence of allow rules and `disallowed` a mapping of deny
+    rule to the allowed form to use instead, both spelled as `claude
+    --allowedTools` spells them. The text names, each once:
+
+    - every tool an allow rule names by name alone, such as `Skill`;
+    - every Bash command prefix, as the command a station types, such as
+      `git status` for `Bash(git status:*)`;
+    - every file an allow rule lets a station read;
+    - every folder a Write or Edit rule lets a station change, the project
+      for `./**` and the absolute folder for a `//` body, such as `/tmp`;
+    - every deny rule, beside the allowed form from `disallowed`.
+
+    It also says, whatever the lists hold, to run every command from the
+    project root, never to `cd` into a subfolder, and to read files with the
+    file tools.
+
+    Reads nothing but its arguments, so a rule edited in either list shows
+    up in the next call.
+
+    Raises ValueError naming the rule when a deny rule's allowed form is
+    empty.
+    """
+    raise NotImplementedError
