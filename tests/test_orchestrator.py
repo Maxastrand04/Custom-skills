@@ -1307,6 +1307,92 @@ class ConflictingPrTests(unittest.TestCase):
         outcome = self.run_with("UNKNOWN")
         self.assertEqual((outcome.point, self.slept), (self.NO_CHECKS, 60))
 
+    def test_conflicting_fetches_base_before_computing_paths(self):
+        """A conflicting PR fetches its base before computing conflicting paths."""
+        with mock.patch.object(github, "git", wraps=github.git) as git:
+            self.run_with("CONFLICTING")
+        commands = [call.args for call in git.call_args_list]
+        fetch = ("fetch", "origin", "main")
+        merge = ("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                 "origin/main", BRANCH)
+        self.assertIn(fetch, commands)
+        self.assertIn(merge, commands)
+        self.assertLess(commands.index(fetch), commands.index(merge))
+
+    def test_conflict_evidence_lists_paths_without_tree_id(self):
+        """A merge-tree conflict supplies one path per evidence line without the tree ID."""
+        files = {"README.md": "base version\n", "tests/test_existing.py": "base version\n"}
+        self.w.git("checkout", "main")
+        self.w.commit("chore: base changes", files)
+        self.w.push()
+        self.w.git("checkout", BRANCH)
+        self.w.commit(f"feat: #{N} architect red", {path: "branch version\n" for path in files})
+        self.w.push()
+        outcome = self.run_with("CONFLICTING")
+        self.assertEqual((outcome.point, outcome.evidence),
+                         (self.CONFLICT, "README.md\ntests/test_existing.py"))
+
+    def test_failed_base_fetch_keeps_empty_conflict_evidence(self):
+        """A failed base fetch retains the conflict point with empty evidence."""
+        real_git = github.git
+
+        def fail_fetch(*args):
+            if args == ("fetch", "origin", "main"):
+                return subprocess.CompletedProcess(args, 128, "", "fetch failed")
+            return real_git(*args)
+
+        with mock.patch.object(github, "git", side_effect=fail_fetch) as git:
+            outcome = self.run_with("CONFLICTING")
+        self.assertIn(mock.call("fetch", "origin", "main"), git.call_args_list)
+        self.assertFalse(any(call.args[0] == "merge-tree" for call in git.call_args_list))
+        self.assertEqual((outcome.point, outcome.evidence), (self.CONFLICT, ""))
+
+    def test_other_merge_tree_exits_keep_empty_conflict_evidence(self):
+        """Every merge-tree exit except one retains the conflict point with empty evidence."""
+        real_git = github.git
+        for code in (0, 2, 128):
+            with self.subTest(code=code):
+                self.w.git("commit", "--allow-empty", "-m", f"feat: #{N} architect red")
+                self.w.push()
+                def merge_result(*args):
+                    if args[0] == "merge-tree":
+                        return subprocess.CompletedProcess(args, code, "tree-id\nREADME.md\n", "")
+                    return real_git(*args)
+
+                with mock.patch.object(github, "git", side_effect=merge_result) as git:
+                    outcome = self.run_with("CONFLICTING")
+                self.assertTrue(any(call.args[0] == "merge-tree" for call in git.call_args_list))
+                self.assertEqual((outcome.point, outcome.evidence), (self.CONFLICT, ""))
+
+    def test_conflict_inspection_leaves_local_state_untouched(self):
+        """Conflict inspection preserves working files, index contents and local branch tips."""
+        real_git = github.git
+        snapshots = []
+
+        def snapshot():
+            return (self.w.git("status", "--porcelain"), self.w.git("write-tree"),
+                    self.w.git("symbolic-ref", "HEAD"),
+                    self.w.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"),
+                    {str(path.relative_to(self.w.work)): path.read_bytes()
+                     for path in self.w.work.rglob("*")
+                     if path.is_file() and ".git" not in path.relative_to(self.w.work).parts})
+
+        def inspect(*args):
+            if args == ("fetch", "origin", "main"):
+                self.w.write({"staged.txt": "staged\n"})
+                self.w.git("add", "staged.txt")
+                self.w.write({"staged.txt": "unstaged\n", "untracked.txt": "untracked\n"})
+                snapshots.append(snapshot())
+            result = real_git(*args)
+            if args[0] == "merge-tree":
+                snapshots.append(snapshot())
+            return result
+
+        with mock.patch.object(github, "git", side_effect=inspect):
+            self.run_with("CONFLICTING")
+        self.assertEqual(len(snapshots), 2)
+        self.assertEqual(snapshots[0], snapshots[1])
+
 
 class MinorHaltTests(unittest.TestCase):
     def setUp(self):
