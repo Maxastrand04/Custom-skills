@@ -121,6 +121,13 @@ if head2 in (["pr", "checks"], ["pr", "view"]):
         conclusion = {"pass": "SUCCESS", "fail": "FAILURE", "skipping": "SKIPPED"}
         rollup = [{"name": c["name"], "status": "COMPLETED", "conclusion": conclusion[c["bucket"]]}
                   for c in checks]
+        # A list of mergeable states answers one per call, the last one for good.
+        if isinstance(pr.get("mergeable"), list):
+            states = pr["mergeable"]
+            pr = dict(pr, mergeable=states[0])
+            if len(states) > 1:
+                del states[0]
+                json.dump(w, open(path, "w"))
         out(dict(pr, headRefName=branch, statusCheckRollup=rollup))
     if not checks:
         sys.stderr.write("no checks reported on the '%s' branch\n" % branch)
@@ -1248,6 +1255,57 @@ class NoChecksTests(unittest.TestCase):
     def test_never_retries(self):
         """A head commit with no CI checks is never retried."""
         self.assertEqual(len(self.w.claude_calls()), 1)
+
+
+class ConflictingPrTests(unittest.TestCase):
+    NO_CHECKS = "the ticket PR's head commit has no CI checks"
+    CONFLICT = "the ticket PR conflicts with main"
+
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        self.w.set(checks={"*": PASS, f"feat: #{N} implement green": []})
+        self.slept = 0
+        for name, fake in (("sleep", self.sleep), ("monotonic", lambda: self.slept)):
+            patcher = mock.patch.object(time, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def sleep(self, seconds):
+        self.slept += seconds
+
+    def run_with(self, mergeable):
+        self.w.set(prs={BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL,
+                                  "baseRefName": "main", "mergeable": mergeable}]})
+        return orc.run(N, BRANCH, "major")
+
+    def reads(self):
+        return [c for c in self.w.gh_calls() if c[:2] == ["pr", "view"] and "mergeable" in c[-1]]
+
+    def test_reads_mergeable_before_halting(self):
+        """A CI-judged head commit with no checks makes the run read the PR's mergeable state."""
+        self.run_with("MERGEABLE")
+        self.assertEqual(len(self.reads()), 1)
+
+    def test_conflicting_halts_on_the_conflict_without_retry(self):
+        """A CONFLICTING PR halts with the conflict point after one station run."""
+        outcome = self.run_with("CONFLICTING")
+        self.assertEqual((outcome.status, outcome.point, len(self.w.claude_calls())),
+                         ("halt", self.CONFLICT, 1))
+
+    def test_other_state_keeps_the_no_checks_point(self):
+        """Any other mergeable state halts with the no-checks point, once read."""
+        outcome = self.run_with("MERGEABLE")
+        self.assertEqual((outcome.point, len(self.reads())), (self.NO_CHECKS, 1))
+
+    def test_unknown_is_read_again(self):
+        """An UNKNOWN mergeable state is read again before deciding."""
+        self.assertEqual(self.run_with(["UNKNOWN", "UNKNOWN", "CONFLICTING"]).point, self.CONFLICT)
+
+    def test_unknown_gives_up_after_one_minute(self):
+        """A state still UNKNOWN after one minute halts with the no-checks point."""
+        outcome = self.run_with("UNKNOWN")
+        self.assertEqual((outcome.point, self.slept), (self.NO_CHECKS, 60))
 
 
 class MinorHaltTests(unittest.TestCase):
