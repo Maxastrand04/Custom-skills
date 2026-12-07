@@ -177,8 +177,9 @@ def _conflicting_base(branch):
         if proc.returncode:
             return None
         pr = json.loads(proc.stdout)
-        if pr.get("mergeable") != "UNKNOWN" or time.monotonic() >= deadline:
-            return pr["baseRefName"] if pr.get("mergeable") == "CONFLICTING" else None
+        state = pr.get("mergeable")
+        if state != "UNKNOWN" or time.monotonic() >= deadline:
+            return pr["baseRefName"] if state == "CONFLICTING" else None
         time.sleep(MERGEABLE_POLL_SECONDS)
 
 
