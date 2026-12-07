@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
+import signal
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,8 +29,11 @@ _ROUTES = {
     "minor": ["execute-ticket", "review-diff", "pr-ticket"],
 }
 _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
-          "       orchestrator.py run <issue> <branch> <level> "
+          "       orchestrator.py run <issue> <branch> <level> [--acceptance <command>] "
           "[--resume <station> <step> <harness> <model>] [--answer <text>]...")
+
+# How long validate lets an acceptance command run before killing it.
+ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
 
 # Per station: (leg words it must write, leg words it may write).
 _STATION_LEGS = {
@@ -38,6 +44,7 @@ _STATION_LEGS = {
     "review-diff": (set(), {"work before review", "smells and records", "spec drift"}),
 }
 _RECORD_WRITERS = {"refactor-ticket", "review-diff", "execute-ticket"}
+_ACCEPTANCE_STATIONS = {"implement-ticket", "refactor-ticket"}
 # Leg words on a branch's newest commit, to the phrase and station `gate` reports.
 _LEG_LABELS = {
     "architect red": ("red", "architect-ticket"),
@@ -105,14 +112,62 @@ def _block_halt(station, runner, block):
     return _halt(station, runner, block["Point"], block["Step"], block["Evidence"], block["Options"])
 
 
+def _acceptance_failures(branch, command):
+    failures = []
+    if github.git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        failures.append("uncommitted changes in the project root")
+    head = github.git("rev-parse", "HEAD").stdout.strip()
+    if head != github.git("rev-parse", f"origin/{branch}").stdout.strip():
+        failures.append(f"HEAD is not origin/{branch}")
+    if failures:
+        return failures
+    code = _exit_code_within(command, ACCEPTANCE_TIMEOUT_SECONDS)
+    if code is None:
+        return [f"acceptance command still running after {ACCEPTANCE_TIMEOUT_SECONDS // 60} minutes"]
+    return [f"acceptance command exited {code}"] if code else []
+
+
+def _exit_code_within(command, seconds):
+    """`command`'s exit code, run through the shell with its output discarded.
+
+    None when it runs past `seconds`, after killing the shell and every
+    process it started.
+    """
+    proc = subprocess.Popen(command, shell=True, start_new_session=True,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        return proc.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        return None
+
+
+def _ci_check(branch):
+    """The CI check's (failure lines, whether the head commit has no checks)."""
+    pr = github.open_pr(branch)
+    if pr is None:
+        return [f"no open ticket PR for {branch}"], False
+    try:
+        checks = github.finished_checks(pr["number"])
+    except RuntimeError as error:
+        return [str(error)], False
+    return [f"CI check {check['name']} ended {check['state'].lower()}"
+            for check in checks if check["bucket"] not in ("pass", "skipping")], not checks
+
+
+def _usage():
+    print(_USAGE, file=sys.stderr)
+    return 2
+
+
 def _run_command(args):
     try:
         issue = int(args[0])
     except ValueError:
-        print(_USAGE, file=sys.stderr)
-        return 2
+        return _usage()
     branch, level = args[1], args[2]
-    resume_args, answers = None, []
+    resume_args, answers, acceptance = None, [], None
     i = 3
     while i < len(args):
         if args[i] == "--resume" and resume_args is None and i + 4 < len(args):
@@ -121,21 +176,22 @@ def _run_command(args):
         elif args[i] == "--answer" and i + 1 < len(args):
             answers.append(args[i + 1])
             i += 2
+        elif args[i] == "--acceptance" and acceptance is None and i + 1 < len(args):
+            acceptance = args[i + 1]
+            i += 2
         else:
-            print(_USAGE, file=sys.stderr)
-            return 2
-    if answers and resume_args is None:
-        print(_USAGE, file=sys.stderr)
-        return 2
-    if resume_args and (resume_args[0] not in _ROUTES.get(level, [])
-                        or not resume_args[2] or not resume_args[3]):
-        print(_USAGE, file=sys.stderr)
-        return 2
+            return _usage()
+    if ((level == "minor" and acceptance is not None)
+            or (level in ("medium", "major") and not (acceptance and acceptance.strip()))
+            or (answers and resume_args is None)
+            or (resume_args and (resume_args[0] not in _ROUTES.get(level, [])
+                                 or not resume_args[2] or not resume_args[3]))):
+        return _usage()
     resume = None
     if resume_args:
         resume = Resume(station=resume_args[0], step=resume_args[1], answers=tuple(answers),
                         harness=resume_args[2], model=resume_args[3])
-    outcome = run(issue, branch, level, resume)
+    outcome = run(issue, branch, level, resume, acceptance)
     rows = [("PR", outcome.pr_url), ("Station", outcome.station), ("Step", outcome.step),
             ("Point", outcome.point), ("Evidence", outcome.evidence),
             ("Options", outcome.options), ("Harness", outcome.harness), ("Model", outcome.model)]
@@ -298,7 +354,7 @@ class Outcome:
 
 
 def run(issue: int, branch: str, level: str, resume: Resume | None = None,
-        settings: Path = SETTINGS_PATH) -> Outcome:
+        acceptance: str | None = None, settings: Path = SETTINGS_PATH) -> Outcome:
     """Run every station after the grill for one ticket, in order, headless.
 
     `level` picks the route, a fixed order of stations:
@@ -335,6 +391,14 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     On "medium" and "major", with no `resume`, the run first checks that
     `origin/<branch>` ends in this ticket's `architect red` commit, and ends
     as "stop" before any station when it doesn't.
+
+    `acceptance` is the shell command `tdd-ticket` proved red on the architect
+    commit, running only the ticket's acceptance file. On "medium" and
+    "major" it judges implement-ticket and refactor-ticket in place of CI, as
+    `validate` describes, so neither waits for checks and a head commit with
+    no checks doesn't halt them. It is None on "minor". `main` refuses a
+    missing one on "medium" and "major" and a given one on "minor", so `run`
+    trusts it.
 
     With `resume`, the run skips the stations before `resume.station`, starts
     that station at `resume.step` on `resume.harness` and `resume.model` with
@@ -413,7 +477,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                 return Outcome(status="done", pr_url=pr["url"] if pr else "",
                                report=session.report_before_block(result))
 
-            verdict = validate(station, issue, branch, before, result)
+            verdict = validate(station, issue, branch, before, result, acceptance)
             if block and block["Result"] == "halt" and not verdict.failures:
                 if level == "minor" and station == "execute-ticket":
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
@@ -445,12 +509,13 @@ class Validation:
     no_checks: bool
 
 
-def validate(station: str, issue: int, branch: str, before: str, result: str) -> Validation:
+def validate(station: str, issue: int, branch: str, before: str, result: str,
+             acceptance: str | None = None) -> Validation:
     """Check what one station left behind, from git, GitHub and its result.
 
     `before` is the commit `origin/<branch>` pointed at when the station
     started. `result` is the session's final message, or "" when it crashed
-    or spent its cap.
+    or spent its cap. `acceptance` is the command `run` got, or None.
 
     Checks, in this order:
 
@@ -472,10 +537,24 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
          `smells and records` and `spec drift`.
 
        A commit on the local branch but not on `origin` fails this check.
-    3. **CI.** Waits for every check on the ticket PR's head commit to finish.
-       Any check that ends in anything but success or skipped fails, and so
-       does a check still pending after 30 minutes. No
-       checks at all sets `no_checks` and adds no failure line.
+    3. **Acceptance or CI.** For implement-ticket and refactor-ticket with an
+       `acceptance` command, the acceptance check runs and CI is never read,
+       so `no_checks` stays False. Otherwise, the CI check runs.
+
+       - **Acceptance.** Fails with `uncommitted changes in the project root`
+         when a tracked file in the current directory's checkout differs
+         from `HEAD`, and with `HEAD is not origin/<branch>` when the two
+         commits differ. Either one skips the command. Otherwise runs
+         `acceptance` through the shell in the current directory, its output
+         discarded. Exit 0 passes. Any other exit fails with
+         `acceptance command exited <code>`, and a command still running
+         after `ACCEPTANCE_TIMEOUT_SECONDS` is killed and fails with
+         `acceptance command still running after <minutes> minutes`.
+         Untracked files don't count as changes.
+       - **CI.** Waits for every check on the ticket PR's head commit to
+         finish. Any check that ends in anything but success or skipped
+         fails, and so does a check still pending after 30 minutes. No
+         checks at all sets `no_checks` and adds no failure line.
     4. **Records.** No file under `docs/adr/` or `docs/pcr/` changed in
        `before..origin/<branch>`, except a new ADR carrying `**Status:** found`
        written by refactor-ticket, review-diff or execute-ticket.
@@ -515,18 +594,11 @@ def validate(station: str, issue: int, branch: str, before: str, result: str) ->
     failures.extend(f"no commit for {leg!r}" for leg in sorted(required - legs))
 
     no_checks = False
-    pr = github.open_pr(branch)
-    if pr is None:
-        failures.append(f"no open ticket PR for {branch}")
+    if acceptance and acceptance.strip() and station in _ACCEPTANCE_STATIONS:
+        failures.extend(_acceptance_failures(branch, acceptance))
     else:
-        try:
-            checks = github.finished_checks(pr["number"])
-        except RuntimeError as error:
-            failures.append(str(error))
-        else:
-            no_checks = not checks
-            failures.extend(f"CI check {check['name']} ended {check['state'].lower()}"
-                            for check in checks if check["bucket"] not in ("pass", "skipping"))
+        ci_failures, no_checks = _ci_check(branch)
+        failures.extend(ci_failures)
 
     changes = github.git("diff", "--no-renames", "--name-status", before, f"origin/{branch}").stdout.splitlines()
     deleted = []
@@ -562,11 +634,13 @@ def main(argv: list[str]) -> int:
     - `gate <ticket> [--branch <branch>]` calls `gate`. On a pass it prints
       `<level> <branch>` and returns 0. On a stop it prints the stop line and
       returns 1.
-    - `run <issue> <branch> <level> [--resume <station> <step> <harness>
-      <model>] [--answer <text>]...` calls `run` with the shipped settings
-      file. Each `--answer` is one earlier answer for the resumed station,
-      oldest first, and needs `--resume`. `<model>` is passed as written,
-      quoted when it holds spaces.
+    - `run <issue> <branch> <level> [--acceptance <command>] [--resume
+      <station> <step> <harness> <model>] [--answer <text>]...` calls `run`
+      with the shipped settings file. `--acceptance` takes the whole command
+      as one argument and is passed on as `run`'s `acceptance`. Each
+      `--answer` is one earlier answer for the resumed station, oldest
+      first, and needs `--resume`. `<model>` is passed as written, quoted
+      when it holds spaces. Flags may come in any order after `<level>`.
 
     `run` prints the Outcome as aligned `Name      value` lines, `Status`
     first, then every non-empty field among `PR`, `Station`, `Step`, `Point`,
@@ -574,9 +648,10 @@ def main(argv: list[str]) -> int:
     0 for "done", 1 for "stop", 3 for "halt" and 4 for "not minor".
 
     Bad arguments, including `--answer` without `--resume`, a `--resume`
-    station not on the level's route and an empty `--resume` harness or
-    model, print usage and return 2. Whether the harness exists is `run`'s
-    check, not this one.
+    station not on the level's route, an empty `--resume` harness or model,
+    a missing or blank `--acceptance` on medium or major, an `--acceptance`
+    on minor and a repeated `--acceptance`, print usage and return 2.
+    Whether the harness exists is `run`'s check, not this one.
     """
     if argv[:1] == ["gate"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--branch")):
         try:
@@ -591,8 +666,7 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["run"] and len(argv) >= 4:
         return _run_command(argv[1:])
-    print(_USAGE, file=sys.stderr)
-    return 2
+    return _usage()
 
 
 if __name__ == "__main__":

@@ -366,7 +366,7 @@ class HaltHarnessTests(unittest.TestCase):
 
     def test_the_command_line_prints_the_harness(self):
         """A halted run prints a `Harness` line."""
-        out = _main("run", "7", BRANCH, "major")[1]
+        out = _main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[1]
         self.assertIn("Harness   claude", out.splitlines())
 
 
@@ -547,22 +547,22 @@ class CommandLineResumeTests(unittest.TestCase):
 
     def test_resume_takes_harness_and_model(self):
         """`--resume <station> <step> <harness> <model>` restarts the station on that model."""
-        _main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "claude", "haiku")
+        _main("run", "7", BRANCH, "major", "--acceptance", "exit 0", "--resume", "refactor-ticket", "5. Records", "claude", "haiku")
         self.assertEqual(self.w.stations()[:1], [("refactor-ticket", "haiku")])
 
     def test_resume_takes_a_model_with_spaces(self):
         """A model name with spaces passes through as one argument."""
-        _main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "claude", "Some Model (High)")
+        _main("run", "7", BRANCH, "major", "--acceptance", "exit 0", "--resume", "refactor-ticket", "5. Records", "claude", "Some Model (High)")
         self.assertEqual(self.w.stations()[:1], [("refactor-ticket", "Some Model (High)")])
 
     def test_the_old_three_value_resume_returns_2(self):
         """The old `--resume <station> <step> <model>` form returns 2 and starts nothing."""
-        code, _ = _main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opus")
+        code, _ = _main("run", "7", BRANCH, "major", "--acceptance", "exit 0", "--resume", "refactor-ticket", "5. Records", "opus")
         self.assertEqual((code, self.w.claude_calls()), (2, []))
 
     def test_an_unknown_resume_harness_returns_1(self):
         """A `--resume` harness with no piece ends as stop, exit 1."""
-        code, _ = _main("run", "7", BRANCH, "major", "--resume", "refactor-ticket", "5. Records", "opencode", "x")
+        code, _ = _main("run", "7", BRANCH, "major", "--acceptance", "exit 0", "--resume", "refactor-ticket", "5. Records", "opencode", "x")
         self.assertEqual(code, 1)
 
 
