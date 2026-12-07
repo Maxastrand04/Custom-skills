@@ -903,6 +903,13 @@ class MinorHaltTests(unittest.TestCase):
         orc.run(N, BRANCH, "minor")
         self.assertEqual([s for s, _ in self.w.stations()], ["execute-ticket"])
 
+    def test_execute_tool_denied_is_a_halt(self):
+        """An execute-ticket halt on a denied tool ends as halt, not as not minor."""
+        self.w.script("execute-ticket", {"result": "halt", "commits": [], "point": "tool denied",
+                                         "evidence": "printf ... > /tmp/body.md"})
+        outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual((outcome.status, outcome.station), ("halt", "execute-ticket"))
+
     def test_execute_failing_validation_twice_is_a_halt(self):
         """Two failed validations on execute-ticket end as halt, not as not minor."""
         self.w.script("execute-ticket", {"result": "none"}, {"result": "none"})
