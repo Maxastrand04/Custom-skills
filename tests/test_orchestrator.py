@@ -617,6 +617,32 @@ class RunRouteTests(unittest.TestCase):
         orc.run(N, BRANCH, "major")
         self.assertTrue(all("tool denied" in c["prompt"] for c in self.w.claude_calls()))
 
+    def test_every_station_is_told_not_to_join_commands(self):
+        """Every station's prompt says one command per Bash call, with no `;`, `&&` or `|` joining commands."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            self.assertIn("command per Bash call", call["prompt"])
+            self.assertIn("Never join commands with `;`, `&&` or `|`", call["prompt"])
+
+    def test_every_station_is_told_to_edit_with_its_edit_tool(self):
+        """Every station's prompt says to edit files with the edit tool, never a shell script or heredoc."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            self.assertIn("Edit files with your edit tool, never with a shell script or heredoc", call["prompt"])
+
+    def test_the_command_rule_sits_beside_the_denied_tool_rule(self):
+        """The command and editing rule is the line next to the denied-tool rule."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            lines = call["prompt"].splitlines()
+            denied = next(i for i, line in enumerate(lines) if "A denied tool call is a halt" in line)
+            beside = lines[denied + 1]
+            self.assertIn("`&&`", beside)
+            self.assertIn("heredoc", beside)
+
     def test_every_station_runs_headless(self):
         """Every station runs as a print-mode session."""
         self.w.red_branch()
