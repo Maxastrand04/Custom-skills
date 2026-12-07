@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -34,6 +35,9 @@ _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
 
 # How long validate lets an acceptance command run before killing it.
 ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
+# How long, and how often, an UNKNOWN mergeable state is read again.
+MERGEABLE_TIMEOUT_SECONDS = 60
+MERGEABLE_POLL_SECONDS = 10
 
 # Per station: (leg words it must write, leg words it may write).
 _STATION_LEGS = {
@@ -159,6 +163,23 @@ def _ci_check(branch):
         return [str(error)], False
     return [f"CI check {check['name']} ended {check['state'].lower()}"
             for check in checks if check["bucket"] not in ("pass", "skipping")], not checks
+
+
+def _conflicting_base(branch):
+    """The base branch the ticket PR conflicts with, or None when it doesn't.
+
+    GitHub answers UNKNOWN while it is still computing, so that is read again
+    for up to MERGEABLE_TIMEOUT_SECONDS.
+    """
+    deadline = time.monotonic() + MERGEABLE_TIMEOUT_SECONDS
+    while True:
+        proc = github.gh("pr", "view", branch, "--json", "baseRefName,mergeable")
+        if proc.returncode:
+            return None
+        pr = json.loads(proc.stdout)
+        if pr.get("mergeable") != "UNKNOWN" or time.monotonic() >= deadline:
+            return pr["baseRefName"] if pr.get("mergeable") == "CONFLICTING" else None
+        time.sleep(MERGEABLE_POLL_SECONDS)
 
 
 def _usage():
@@ -387,7 +408,9 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     the harness and model it ran on, except on the minor route, where an
     `execute-ticket` halt ends it as "not minor" unless its Point is
     `tool denied`. A head commit with no CI
-    checks ends it as a "halt" without a retry.
+    checks ends it as a "halt" without a retry. Its `point` is
+    `the ticket PR conflicts with <base>` when the PR's `mergeable` state is
+    CONFLICTING, reading an UNKNOWN state again for up to one minute.
 
     A HarnessHalt from the harness ends the run as a "halt" without a retry
     or validation, naming the station and the harness and model that raised
@@ -492,6 +515,9 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
                 return _block_halt(station, runner, block)
             if verdict.no_checks:
+                base = _conflicting_base(branch)
+                if base:
+                    return _halt(station, runner, f"the ticket PR conflicts with {base}")
                 return _halt(station, runner, "the ticket PR's head commit has no CI checks")
             if not verdict.failures:
                 break
