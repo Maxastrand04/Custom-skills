@@ -23,7 +23,8 @@ def added_dirs(skills="~/.claude/skills"):
     return (skills, *(os.path.realpath(p) for p in links if os.path.islink(p)))
 
 
-ADDED_DIRS = added_dirs()
+# /tmp is a station's scratch space: comment bodies, checkouts of older commits.
+ADDED_DIRS = (*added_dirs(), "/tmp")
 
 ALLOWED_TOOLS = (
     # Skills and pr-ticket's fresh subagent.
