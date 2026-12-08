@@ -220,8 +220,13 @@ def _merge(issue, branch, base):
         return halted(f"the ticket branch conflicts with {base} at {commit}", paths)
     proc = github.git("push", "-q", "origin", f"HEAD:refs/heads/{branch}")
     if proc.returncode:
-        return Validation(failures=(f"git push failed: {github.first_line(proc.stderr)}",), no_checks=False)
+        return _failed(f"git push failed: {github.first_line(proc.stderr)}")
     return None
+
+
+def _failed(line):
+    """A Validation failed by `line` alone."""
+    return Validation(failures=(line,), no_checks=False)
 
 
 def _station_changes(commits):
@@ -276,12 +281,17 @@ def _no_checks_halt(station, runner, branch, step=""):
     return _halt(station, runner, "the ticket PR's head commit has no CI checks", step=step)
 
 
+def _merge_halt(station, runner, verdict):
+    """The halt at step `merge` for a verdict carrying a merge halt. See ADR-0024."""
+    return _halt(station, runner, verdict.merge_point, step=_MERGE_STEP,
+                 evidence=verdict.merge_evidence)
+
+
 def _resume_at_merge(station, runner, issue, branch, acceptance):
     """None when the branch passes without a session, else the halt. See ADR-0024."""
     verdict = merge_base(station, issue, branch, acceptance)
     if verdict.merge_point:
-        return _halt(station, runner, verdict.merge_point, step=_MERGE_STEP,
-                     evidence=verdict.merge_evidence)
+        return _merge_halt(station, runner, verdict)
     if verdict.no_checks:
         return _no_checks_halt(station, runner, branch, step=_MERGE_STEP)
     if verdict.failures:
@@ -555,8 +565,9 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     the station had just passed its own checks, and carries on with the
     next station when that passes. Any failure there, a merge halt or a
     failed acceptance or CI check, ends the run as a "halt" at step `merge`
-    on `resume.harness` and `resume.model`, without a retry. The settings file is still read and checked in full for the
-    route, and its rerun harness and model still apply if the resumed
+    on `resume.harness` and `resume.model`, without a retry. The settings
+    file is still read and checked in full for the route, and its rerun
+    harness and model still apply if the resumed
     station fails validation. A `resume.harness` no harness piece exists for,
     or one not installed, ends the run as "stop".
 
@@ -641,8 +652,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                     return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
                 return _block_halt(station, runner, block)
             if verdict.merge_point:
-                return _halt(station, runner, verdict.merge_point, step=_MERGE_STEP,
-                             evidence=verdict.merge_evidence)
+                return _merge_halt(station, runner, verdict)
             if verdict.no_checks:
                 return _no_checks_halt(station, runner, branch)
             if not verdict.failures:
@@ -839,19 +849,16 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
     if station not in _STATION_LEGS:
         raise ValueError(f"no validation for station {station!r}")
 
-    def failed(line):
-        return Validation(failures=(line,), no_checks=False)
-
     proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
-        return failed(f"git fetch failed: {github.first_line(proc.stderr)}")
+        return _failed(f"git fetch failed: {github.first_line(proc.stderr)}")
     try:
         base = _base_branch(branch)
     except RuntimeError as error:
-        return failed(str(error))
+        return _failed(str(error))
     behind = github.git("merge-base", "--is-ancestor", f"origin/{base}", f"origin/{branch}")
     if behind.returncode not in (0, 1):
-        return failed(f"git merge-base failed: {github.first_line(behind.stderr)}")
+        return _failed(f"git merge-base failed: {github.first_line(behind.stderr)}")
     merged = behind.returncode == 1
     if merged:
         ended = _merge(issue, branch, base)
