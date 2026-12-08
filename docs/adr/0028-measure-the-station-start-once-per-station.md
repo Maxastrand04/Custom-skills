@@ -1,4 +1,4 @@
-# ADR-0027: Measure a station's starting commit once per station
+# ADR-0028: Measure a station's starting commit once per station
 
 **Decision:** `run` MUST read `before`, the commit a station starts at, once per station and MUST NOT read it again for a retry.
 

@@ -1,4 +1,4 @@
-# ADR-0024: A merge halt resumes at step `merge`
+# ADR-0025: A merge halt resumes at step `merge`
 
 **Decision:** Every halt the orchestrator raises while bringing the ticket branch up to date MUST name the step `merge`, and a `--resume` at step `merge` MUST NOT start a station session.
 

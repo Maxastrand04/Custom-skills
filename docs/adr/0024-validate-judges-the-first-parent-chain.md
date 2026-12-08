@@ -1,4 +1,4 @@
-# ADR-0023: Validate judges only the ticket branch's own commits
+# ADR-0024: Validate judges only the ticket branch's own commits
 
 **Decision:** The `tdd-ticket` orchestrator's `validate` MUST judge a station by the non-merge commits on the first-parent chain of `before..origin/<branch>`, and MUST NOT count a merge commit or any commit a merge brought in.
 

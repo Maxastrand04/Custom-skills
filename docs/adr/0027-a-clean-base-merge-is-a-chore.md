@@ -1,4 +1,4 @@
-# ADR-0026: A clean base merge is a `chore` commit
+# ADR-0027: A clean base merge is a `chore` commit
 
 **Decision:** The merge commit the orchestrator makes MUST have the subject `chore: #<N> merge <base>`.
 

@@ -1,4 +1,4 @@
-# ADR-0025: The branch is kept up to date with its ticket PR's base
+# ADR-0026: The branch is kept up to date with its ticket PR's base
 
 **Decision:** The orchestrator MUST merge from the ticket PR's base branch, or the repo's default branch when the ticket has no open PR, and MUST NOT infer the base from git history.
 
