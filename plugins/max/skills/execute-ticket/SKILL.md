@@ -11,7 +11,9 @@ One session, one ticket, all three legs of **red-green-refactor**, no gates. The
 
 Every `../` path resolves from this skill's directory. Never search the repo for it.
 
-**Orchestrated runs.** `tdd-ticket` starts this skill in a subagent with the line `Option: orchestrated`. With that line, four things change, and nothing else:
+**Orchestrated runs.** `tdd-ticket` starts this skill in a subagent with the line `Option: orchestrated`. With that line, five things change, and nothing else:
+
+- When `origin` already has `<branch>`, step 1 runs `git fetch origin` and `git checkout <branch>` instead of `git checkout -b`. `tdd-ticket` opened the branch and its ticket PR, so reuse both.
 
 - Follow **Decisions comment** in `../helper-skill/ticket-pr.md`. The qualifying check halts exactly as written, at every step. Of the loop exits, a decision that needs no record is yours, so settle it in code and note it. The rest stay halts. `review-diff` reads your decisions next, so write every decision as a plain bullet, and write your fold before step 7.
 - Skip step 6. Don't push for `pr-ticket` and don't invoke it. Push the branch with `git push -u origin <branch>` and go to step 7.

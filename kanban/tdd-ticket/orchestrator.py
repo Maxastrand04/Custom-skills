@@ -1,7 +1,7 @@
 """The tdd-ticket orchestrator: a fixed sequence of headless station runs.
 
-`tdd-ticket` runs `gate` before any model work, runs the architect grill with
-the user, then runs `run` in the background and relays whatever it ends on.
+`tdd-ticket` runs `gate` before any model work, then `setup`, runs the architect
+grill with the user, then runs `run` in the background and relays whatever it ends on.
 Nothing here answers a halt. See ADR-0014, ADR-0015 and ADR-0016.
 """
 
@@ -29,7 +29,12 @@ _ROUTES = {
     "major": _GRILLED_ROUTE,
     "minor": ["execute-ticket", "review-diff", "pr-ticket"],
 }
+# The ticket PR's draft body and decisions comment, as `ticket-pr.md` words them.
+_DRAFT_NOTE = ("> *Draft. Development history for this ticket collects in the comments below. "
+               "The description is rewritten when the branch is ready.*")
+_DECISIONS_HEADING = "## Decisions"
 _USAGE = ("usage: orchestrator.py gate <ticket> [--branch <branch>]\n"
+          "       orchestrator.py setup <issue> <branch>\n"
           "       orchestrator.py run <issue> <branch> <level> [--acceptance <command>] "
           "[--resume <station> <step> <harness> <model>] [--answer <text>]...")
 
@@ -41,7 +46,7 @@ MERGEABLE_POLL_SECONDS = 10
 _MERGE_TREE_CONFLICT_EXIT = 1
 # What `git merge-base --is-ancestor` exits with when the commit is not one.
 _NOT_ANCESTOR_EXIT = 1
-# The step of every merge halt, so no station may use it. See ADR-0024.
+# The step of every merge halt, so no station may use it. See ADR-0025.
 _MERGE_STEP = "merge"
 # How long, and how often, a just-pushed merge commit without checks is read again.
 MERGE_CHECKS_TIMEOUT_SECONDS = 60
@@ -192,7 +197,7 @@ def _merged_ci_check(branch):
 
 
 def _base_branch(branch):
-    """The open ticket PR's base, else the default branch (ADR-0025).
+    """The open ticket PR's base, else the default branch (ADR-0026).
     Raises RuntimeError naming the failed `gh` call."""
     proc = github.gh("pr", "list", "--head", branch, "--state", "open", "--json", "baseRefName")
     if proc.returncode:
@@ -284,13 +289,13 @@ def _no_checks_halt(station, runner, branch, step=""):
 
 
 def _merge_halt(station, runner, verdict):
-    """The halt at step `merge` for a verdict carrying a merge halt. See ADR-0024."""
+    """The halt at step `merge` for a verdict carrying a merge halt. See ADR-0025."""
     return _halt(station, runner, verdict.merge_point, step=_MERGE_STEP,
                  evidence=verdict.merge_evidence)
 
 
 def _resume_at_merge(station, runner, issue, branch, acceptance):
-    """None when the branch passes without a session, else the halt. See ADR-0024."""
+    """None when the branch passes without a session, else the halt. See ADR-0025."""
     verdict = merge_base(station, issue, branch, acceptance)
     if verdict.merge_point:
         return _merge_halt(station, runner, verdict)
@@ -300,6 +305,15 @@ def _resume_at_merge(station, runner, issue, branch, acceptance):
         return _halt(station, runner, f"{station} failed validation after the merge",
                      step=_MERGE_STEP, evidence="; ".join(verdict.failures))
     return None
+
+
+def _checked(tool, *args):
+    """The stdout of `github.git` or `github.gh`. Raises RuntimeError naming the failed command."""
+    proc = tool(*args)
+    if proc.returncode:
+        command = f"gh {args[0]} {args[1]}" if tool is github.gh else f"git {args[0]}"
+        raise RuntimeError(f"{command} failed: {github.first_line(proc.stderr)}")
+    return proc.stdout
 
 
 def _usage():
@@ -448,6 +462,94 @@ def gate(ticket: str, branch: str | None = None) -> Gate:
     return Gate(issue=number, level=level, branch=branch, stop=None)
 
 
+def setup(issue: int, branch: str) -> str | None:
+    """Open a ticket's branch, ticket PR and decisions comment, before any station.
+
+    `tdd-ticket` calls it on every level once `gate` passes, before the
+    architect grill or `run`. `issue` and `branch` are what `gate` returned.
+    See ADR-0023.
+
+    Works on `origin` and GitHub only. It never checks out, creates or moves
+    a local branch, and never touches the working tree.
+
+    Brings the ticket to this state, in this order, reusing each piece that
+    already exists so a retry after a failed `setup` duplicates nothing:
+
+    1. `origin/<branch>` carries an empty `chore: #<issue> start` commit,
+       with `Issue: #<issue>` as its body, on top of the default branch.
+       A branch that already holds its start commit is left as it is.
+    2. One open draft ticket PR from `<branch>` into the default branch,
+       titled with the issue's title, its body the draft body in
+       `ticket-pr.md`. An open PR for the branch is reused as it is.
+    3. The issue carries one comment `Ticket PR: <PR URL>`. An existing one
+       naming that URL is not posted again.
+    4. The PR carries one comment whose body is exactly `## Decisions`.
+       Any PR comment whose first line is `## Decisions` counts as existing
+       and is left untouched, so its decisions and ticks stay as they are.
+
+    On a fresh ticket the PR therefore shows its body, the start commit and
+    the decisions comment, in that order.
+
+    Returns None when every piece is in place. Otherwise returns one line
+    naming the failed command and the first line of its stderr, such as
+    `gh pr create failed: HTTP 401: Bad credentials`, and does nothing after
+    the failure. Pieces made before it stay for the retry to reuse.
+    """
+    try:
+        _set_up(issue, branch)
+    except RuntimeError as error:
+        return str(error)
+    return None
+
+
+def _set_up(issue, branch):
+    """`setup`'s steps. Raises RuntimeError with the line `setup` returns."""
+    default = github.default_branch()
+    _push_start_commit(issue, branch, default)
+    ticket = json.loads(_checked(github.gh, "issue", "view", str(issue), "--json", "title,comments"))
+    url = _open_ticket_pr(issue, branch, default, ticket["title"])
+
+    link = f"Ticket PR: {url}"
+    if not any(c["body"].strip() == link for c in ticket["comments"]):
+        _checked(github.gh, "issue", "comment", str(issue), "--body", link)
+
+    comments = json.loads(_checked(github.gh, "pr", "view", url, "--json", "comments"))["comments"]
+    if not any(c["body"].splitlines()[:1] == [_DECISIONS_HEADING] for c in comments):
+        _checked(github.gh, "pr", "comment", url, "--body", _DECISIONS_HEADING)
+
+
+def _push_start_commit(issue, branch, default):
+    """Give `origin/<branch>` its empty `chore: #<issue> start` commit, unless it holds one.
+
+    Fetches origin with pruning first, so a branch deleted on origin counts
+    as missing and the commit lands on `origin/<default>`. Never touches the
+    local checkout. Raises RuntimeError naming the failed command.
+    """
+    _checked(github.git, "fetch", "-q", "--prune", "origin")
+    exists = not github.git("rev-parse", "--verify", "-q", f"origin/{branch}").returncode
+    parent = f"origin/{branch}" if exists else f"origin/{default}"
+    start = f"chore: #{issue} start"
+    if start in _checked(github.git, "log", "--format=%s", f"origin/{default}..{parent}").splitlines():
+        return
+    commit = _checked(github.git, "commit-tree", f"{parent}^{{tree}}", "-p", parent,
+                      "-m", start, "-m", f"Issue: #{issue}").strip()
+    _checked(github.git, "push", "-q", "origin", f"{commit}:refs/heads/{branch}")
+
+
+def _open_ticket_pr(issue, branch, default, title):
+    """The URL of `<branch>`'s open PR, opening a draft ticket PR titled `title` when none is.
+
+    Raises RuntimeError naming the failed command.
+    """
+    prs = json.loads(_checked(github.gh, "pr", "list", "--head", branch,
+                              "--state", "open", "--json", "number,url"))
+    if prs:
+        return prs[0]["url"]
+    return _checked(github.gh, "pr", "create", "--draft", "--head", branch, "--base", default,
+                    "--title", title,
+                    "--body", f"{_DRAFT_NOTE}\n\nCloses #{issue}\n").strip().splitlines()[-1]
+
+
 @dataclass(frozen=True)
 class Resume:
     """Where a restarted run picks up, copied from the halt it follows.
@@ -528,7 +630,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
 
     A merge halt from `validate` ends the run as a "halt" without a retry,
     its `step` `merge`, its `point` and `evidence` the merge halt's, naming
-    the harness and model the station ran on. See ADR-0024.
+    the harness and model the station ran on. See ADR-0025.
 
     A station's own halt is a hard stop and ends the run as a "halt" naming
     the harness and model it ran on, except on the minor route, where an
@@ -700,7 +802,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
     chain of `before..origin/<branch>`. A merge commit, and every commit a
     merge brought in, is never one of them, whoever made the merge, so a
     merge from the base branch never fails the commits, records or base
-    tests check. See ADR-0023.
+    tests check. See ADR-0024.
 
     Checks, in this order:
 
@@ -800,7 +902,7 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
     `acceptance` is the command `run` got, or None.
 
     The base is the open ticket PR's base branch, or the repo's default
-    branch when `branch` has no open PR. See ADR-0025.
+    branch when `branch` has no open PR. See ADR-0026.
 
     1. **Fetch.** Fetches `origin`. A failed fetch fails with
        `git fetch failed: <first line of stderr>`, and nothing later runs.
@@ -821,7 +923,7 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
          conflicting paths as evidence, one per line.
        - A clean merge becomes one merge commit whose first parent is the
          station's head and whose subject is `chore: #<issue> merge <base>`
-         (ADR-0026), pushed to `origin/<branch>`. A failed push fails with
+         (ADR-0027), pushed to `origin/<branch>`. A failed push fails with
          `git push failed: <first line of stderr>`.
 
        A merge halt or a failure skips step 3.
@@ -875,11 +977,15 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
 def main(argv: list[str]) -> int:
     """The command line `tdd-ticket` calls, `python3 orchestrator.py ...`.
 
-    Two subcommands:
+    Three subcommands:
 
     - `gate <ticket> [--branch <branch>]` calls `gate`. On a pass it prints
       `<level> <branch>` and returns 0. On a stop it prints the stop line and
       returns 1.
+    - `setup <issue> <branch>` calls `setup`. When it returns None it prints
+      nothing and returns 0. Otherwise it prints the returned line and
+      returns 1. A non-numeric `<issue>` or a missing argument prints usage
+      and returns 2.
     - `run <issue> <branch> <level> [--acceptance <command>] [--resume
       <station> <step> <harness> <model>] [--answer <text>]...` calls `run`
       with the shipped settings file. `--acceptance` takes the whole command
@@ -909,6 +1015,12 @@ def main(argv: list[str]) -> int:
             print(found.stop)
             return 1
         print(f"{found.level} {found.branch}")
+        return 0
+    if argv[:1] == ["setup"] and len(argv) == 3 and argv[1].isdecimal():
+        failure = setup(int(argv[1]), argv[2])
+        if failure:
+            print(failure)
+            return 1
         return 0
     if argv[:1] == ["run"] and len(argv) >= 4:
         return _run_command(argv[1:])

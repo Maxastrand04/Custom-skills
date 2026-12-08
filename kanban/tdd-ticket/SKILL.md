@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # tdd-ticket
 
-A thin wrapper around the **orchestrator**, `orchestrator.py` beside this file. You gate the ticket, run the architect grill with the user on `medium` and `major`, then start the orchestrator. It runs every later station in a headless session on a fixed model, validates each, and ends on a PR, a stop or a halt. You relay where it ends. You answer no halt yourself; the user does. See ADR-0004, ADR-0014, ADR-0015 and ADR-0016.
+A thin wrapper around the **orchestrator**, `orchestrator.py` beside this file. You gate the ticket, set up its branch and ticket PR, run the architect grill with the user on `medium` and `major`, then start the orchestrator. It runs every later station in a headless session on a fixed model, validates each, and ends on a PR, a stop or a halt. You relay where it ends. You answer no halt yourself; the user does. See ADR-0004, ADR-0014, ADR-0015 and ADR-0016.
 
 Run the orchestrator from the project root as `python3 <this skill's directory>/orchestrator.py`, quoting every argument. Never read a station's `SKILL.md`, and never search the repo for this skill's files.
 
@@ -20,11 +20,18 @@ Run `orchestrator.py gate <ticket>`, adding `--branch <branch>` when the user na
 
 - **Exit 1.** Print the one line it printed and stop. Do nothing else.
 - **Exit 2.** The reference is malformed. Say so and stop.
-- **Exit 0.** It printed `<level> <branch>`. Keep both. `medium` or `major` go to step 2, `minor` to step 4.
+- **Exit 0.** It printed `<level> <branch>`. Keep both, and set the ticket up.
+
+Run `orchestrator.py setup <N> <branch>` on every level. It opens the branch on `origin` with its start commit, the ticket PR and the decisions comment, reusing whatever already exists. See ADR-0023.
+
+- **Exit 0.** `medium` or `major` go to step 2, `minor` to step 4.
+- **Anything else.** Print its output and stop. Start no station. Running this skill again finishes the setup.
 
 ## 2. Architect with the user (medium, major)
 
-Invoke `architect-ticket` through the Skill tool with the ticket reference, in this chat, with the user. Stop at its Confirm step and skip its line pointing at `/implement-ticket`.
+Check out the branch with `git checkout <branch>`, never `-b`, since `setup` already opened it on `origin`. Surface unrelated uncommitted changes before switching.
+
+Invoke `architect-ticket` through the Skill tool with the ticket reference and the branch name, in this chat, with the user. Stop at its Confirm step and skip its line pointing at `/implement-ticket`.
 
 It ends with its `architect red` commit pushed. A grill that ends without one, because the user stopped it or it halted, ends here too. Never start the orchestrator without a pushed architect commit.
 
