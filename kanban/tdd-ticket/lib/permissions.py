@@ -41,7 +41,7 @@ ALLOWED_TOOLS = (
     # Reading git.
     "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)", "Bash(git show:*)",
     "Bash(git blame:*)", "Bash(git branch:*)", "Bash(git rev-list:*)", "Bash(git rev-parse:*)",
-    "Bash(git fetch:*)",
+    "Bash(git fetch:*)", "Bash(git ls-tree:*)",
     # Writing git, on the ticket branch.
     "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "Bash(git checkout:*)",
     "Bash(git restore:*)", "Bash(git worktree:*)", "Bash(git mv:*)", "Bash(git rm:*)",
@@ -109,8 +109,9 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
     - every deny rule, beside the allowed form from `disallowed`.
 
     It also says, whatever the lists hold, to run every command from the
-    project root, never to `cd` into a subfolder, and to read files with the
-    file tools.
+    project root, never to `cd` into a subfolder, never to use `git -C`, to
+    read files with the file tools, and to edit them with the Edit tool, never
+    with an inline script.
 
     Reads nothing but its arguments, so a rule or folder edited in its inputs
     shows up in the next call.
@@ -135,6 +136,8 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
         "Nobody can approve a request in this session. Use only what is listed here.",
         "Run every command from the project root, one command per call. Never `cd` into a subfolder.",
         "Read files with the file tools (Read, Glob, Grep), not with shell commands.",
+        "Never point git at a folder with `-C`; run git from the project root.",
+        "Never pass an inline script to an interpreter through the shell; edit files with the Edit tool.",
     ]
 
     def section(title, items):
