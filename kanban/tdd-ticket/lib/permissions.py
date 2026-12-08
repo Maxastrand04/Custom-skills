@@ -41,7 +41,7 @@ ALLOWED_TOOLS = (
     # Reading git.
     "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)", "Bash(git show:*)",
     "Bash(git blame:*)", "Bash(git branch:*)", "Bash(git rev-list:*)", "Bash(git rev-parse:*)",
-    "Bash(git fetch:*)",
+    "Bash(git fetch:*)", "Bash(git ls-tree:*)",
     # Writing git, on the ticket branch.
     "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "Bash(git checkout:*)",
     "Bash(git restore:*)", "Bash(git worktree:*)", "Bash(git mv:*)", "Bash(git rm:*)",
