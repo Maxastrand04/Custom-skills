@@ -1322,13 +1322,20 @@ class ConflictingPrTests(unittest.TestCase):
     def test_conflict_evidence_lists_paths_without_tree_id(self):
         """A merge-tree conflict supplies one path per evidence line without the tree ID."""
         files = {"README.md": "base version\n", "tests/test_existing.py": "base version\n"}
-        self.w.git("checkout", "main")
-        self.w.commit("chore: base changes", files)
-        self.w.push()
-        self.w.git("checkout", BRANCH)
         self.w.commit(f"feat: #{N} architect red", {path: "branch version\n" for path in files})
         self.w.push()
-        outcome = self.run_with("CONFLICTING")
+        real_merge_base = orc.merge_base
+
+        def main_moves_afterwards(*args):
+            verdict = real_merge_base(*args)
+            self.w.git("checkout", "main")
+            self.w.commit("chore: base changes", files)
+            self.w.push()
+            self.w.git("checkout", BRANCH)
+            return verdict
+
+        with mock.patch.object(orc, "merge_base", main_moves_afterwards):
+            outcome = self.run_with("CONFLICTING")
         self.assertEqual((outcome.point, outcome.evidence),
                          (self.CONFLICT, "README.md\ntests/test_existing.py"))
 

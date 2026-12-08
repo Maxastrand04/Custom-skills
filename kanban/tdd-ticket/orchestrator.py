@@ -39,6 +39,8 @@ ACCEPTANCE_TIMEOUT_SECONDS = 30 * 60
 MERGEABLE_TIMEOUT_SECONDS = 60
 MERGEABLE_POLL_SECONDS = 10
 _MERGE_TREE_CONFLICT_EXIT = 1
+# What `git merge-base --is-ancestor` exits with when the commit is not one.
+_NOT_ANCESTOR_EXIT = 1
 # The step of every merge halt, so no station may use it. See ADR-0024.
 _MERGE_STEP = "merge"
 # How long, and how often, a just-pushed merge commit without checks is read again.
@@ -177,10 +179,10 @@ def _ci_check(branch):
             for check in checks if check["bucket"] not in ("pass", "skipping")], not checks
 
 
+# shortcut: GitHub could still report the old head's checks right after the push,
+# compare the PR's head commit if that ever happens.
 def _merged_ci_check(branch):
     """`_ci_check` on a just-pushed merge, giving GitHub time to register its checks."""
-    # shortcut: GitHub could still report the old head's checks right after the push,
-    # compare the PR's head commit if that ever happens.
     deadline = time.monotonic() + MERGE_CHECKS_TIMEOUT_SECONDS
     while True:
         failures, no_checks = _ci_check(branch)
@@ -620,7 +622,6 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
             if halted:
                 return halted
             continue
-        # Once per station, so a retry is credited with the commits its first attempt pushed.
         try:
             before = github.fetch_head(branch)
         except RuntimeError as error:
@@ -731,7 +732,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
        caught.
     5. **Merge, then acceptance or CI.** Only when checks 1 to 4 added no
        failure line: returns what `merge_base(station, issue, branch,
-       acceptance)` returns, its failure lines added after none. When they
+       acceptance)` returns. When they
        did add one, nothing is merged and neither acceptance nor CI runs.
 
     Raises ValueError for a station not listed above.
@@ -857,9 +858,9 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
     except RuntimeError as error:
         return _failed(str(error))
     behind = github.git("merge-base", "--is-ancestor", f"origin/{base}", f"origin/{branch}")
-    if behind.returncode not in (0, 1):
+    if behind.returncode not in (0, _NOT_ANCESTOR_EXIT):
         return _failed(f"git merge-base failed: {github.first_line(behind.stderr)}")
-    merged = behind.returncode == 1
+    merged = behind.returncode == _NOT_ANCESTOR_EXIT
     if merged:
         ended = _merge(issue, branch, base)
         if ended:
