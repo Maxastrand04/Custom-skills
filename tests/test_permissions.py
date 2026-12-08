@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -132,6 +133,48 @@ class GuidanceTests(unittest.TestCase):
 
     def test_redirects_rm_to_git_rm(self):
         self.assertIn("`rm`: use `git rm`", guidance())
+
+    def test_names_the_tree_listing_command(self):
+        """A station session's guidance names `git ls-tree` among the commands it may run."""
+        self.assertIn("- `git ls-tree`", guidance())
+
+    def test_says_never_to_use_gits_directory_flag(self):
+        """A station session's guidance tells it never to use `git -C`."""
+        self.assertIn("Never point git at a folder with `-C`", guidance())
+
+    def test_says_never_to_run_an_inline_script(self):
+        """A station session's guidance tells it never to run an inline script through the shell."""
+        self.assertIn("Never pass an inline script to an interpreter through the shell", guidance())
+
+    def test_says_to_edit_files_with_the_edit_tool(self):
+        """A station session's guidance tells it to edit files with the edit tool."""
+        self.assertIn("edit files with the Edit tool", guidance())
+
+
+def allowed_without_asking(command):
+    """Whether any Bash allow rule covers `command`."""
+    bodies = (body.removesuffix(":*") for name, body in map(permissions.parse_rule, permissions.ALLOWED_TOOLS)
+              if name == "Bash")
+    return any(fnmatchcase(command, body) or fnmatchcase(command, f"{body} *") for body in bodies)
+
+
+class AllowedCommandTests(unittest.TestCase):
+    def test_a_station_may_list_the_files_in_a_tree(self):
+        """The allow list covers `git ls-tree` run from the project root."""
+        self.assertTrue(allowed_without_asking("git ls-tree -r --name-only HEAD"))
+
+    def test_gits_directory_flag_stays_denied(self):
+        """No allow rule covers a git command with `-C`, so it still halts."""
+        for command in ("git -C sub status", "git -C sub ls-tree HEAD"):
+            with self.subTest(command=command):
+                self.assertFalse(allowed_without_asking(command))
+
+    def test_an_inline_script_stays_denied(self):
+        """No allow rule covers an interpreter running an inline or piped script, so it still halts."""
+        for command in ("python3 -c 'print(1)'", "python3 - <<'EOF'", "python3", "node -e '1'",
+                        "bash -c ls", "sh -c ls"):
+            with self.subTest(command=command):
+                self.assertFalse(allowed_without_asking(command))
 
 
 if __name__ == "__main__":
