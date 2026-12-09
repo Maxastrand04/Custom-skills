@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
@@ -595,6 +595,15 @@ class Outcome:
       Not restartable.
 
     Fields that don't apply to a status are empty strings.
+
+    `denied` applies to every status. It maps each station that ran in this
+    invocation and asked for a call the harness's lists don't cover to
+    those calls, each once, first asked first, as the harness's RunResult
+    names them. Calls from every attempt of a station count, a failed first
+    attempt and a crashed one included. Stations appear in route order, and
+    a station with no such calls is absent, so it is {} when there were
+    none. Nothing outside this Outcome holds them: no file, no comment, no
+    later run.
     """
 
     status: str
@@ -607,6 +616,7 @@ class Outcome:
     harness: str = ""
     model: str = ""
     report: str = ""
+    denied: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def run(issue: int, branch: str, level: str, resume: Resume | None = None,
@@ -654,6 +664,11 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     step named by the result block in the HarnessHalt's `result`, or the
     step the station started at when `result` holds no block, as with a
     rejected model.
+
+    A call the harness denied never ends or retries the run by itself. The
+    station is judged on its RunResult's `message` as usual, and the run
+    adds its RunResult's `denied` calls under that station in the Outcome's
+    `denied`, whatever status the run ends on.
 
     On "medium" and "major", with no `resume`, the run first checks that
     `origin/<branch>` ends in this ticket's `architect red` commit, and ends
@@ -1030,8 +1045,11 @@ def main(argv: list[str]) -> int:
 
     `run` prints the Outcome as aligned `Name      value` lines, `Status`
     first, then every non-empty field among `PR`, `Station`, `Step`, `Point`,
-    `Evidence`, `Options`, `Harness` and `Model`, then `report` verbatim. It returns
-    0 for "done", 1 for "stop", 3 for "halt" and 4 for "not minor".
+    `Evidence`, `Options`, `Harness` and `Model`, then one `Denied` line per
+    call in `denied`, as `Denied    <station>: <call>`, stations in route
+    order and each station's calls in order, then `report` verbatim. With
+    `denied` empty it prints no `Denied` line. It returns 0 for "done", 1
+    for "stop", 3 for "halt" and 4 for "not minor", whatever `denied` holds.
 
     Bad arguments, including `--answer` without `--resume`, a `--resume`
     station not on the level's route, an empty `--resume` harness or model,

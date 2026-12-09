@@ -44,7 +44,7 @@ class RunTests(unittest.TestCase):
         self.claude = Claude({"budget_usd": 5})
 
     def run_station(self, model="sonnet"):
-        return self.claude.run(model, "implement-ticket")
+        return self.claude.run(model, "implement-ticket").message
 
     def deny(self, *denials):
         self.w.script("implement-ticket", {"denials": list(denials)})
@@ -83,33 +83,6 @@ class RunTests(unittest.TestCase):
         self.w.script("implement-ticket", {"api_error_status": 529})
         self.assertIn("Station   implement-ticket", self.run_station())
 
-    def test_an_unlisted_tool_raises_harness_halt(self):
-        """`run` raises HarnessHalt after a session that asked for an unlisted tool."""
-        self.deny(denial("WebFetch", url="https://example.com"))
-        with self.assertRaises(HarnessHalt):
-            self.run_station()
-
-    def test_the_denial_halt_carries_the_final_message(self):
-        """The denial HarnessHalt carries the session's final message, result block and all."""
-        self.w.script("implement-ticket", {"step": "4. Green loop",
-                                           "denials": [denial("WebFetch", url="https://example.com")]})
-        with self.assertRaises(HarnessHalt) as caught:
-            self.run_station()
-        self.assertIn("Step      4. Green loop", caught.exception.result)
-
-    def test_the_denial_halt_names_a_repeated_request_once(self):
-        """The same denied request twice appears once in the halt's point."""
-        self.deny(*[denial("WebFetch", url="https://example.com")] * 2)
-        with self.assertRaises(HarnessHalt) as caught:
-            self.run_station()
-        self.assertEqual(caught.exception.point, "tool denied: WebFetch(https://example.com)")
-
-    def test_an_unlisted_command_chained_after_a_listed_one_halts(self):
-        """Every command in a chain needs a rule, not only the first."""
-        self.deny(denial("Bash", command="git status && curl https://example.com"))
-        with self.assertRaises(HarnessHalt):
-            self.run_station()
-
     def test_a_separator_inside_quotes_does_not_split_the_command(self):
         """A quoted `;` is part of its command, so a listed command stays listed."""
         self.deny(denial("Bash", command='git commit -m "a; b"'))
@@ -119,12 +92,6 @@ class RunTests(unittest.TestCase):
         """A path under a rule's folder counts as listed."""
         self.deny(denial("Write", file_path="/tmp/body.md"))
         self.assertIn("Station", self.run_station())
-
-    def test_a_denied_write_outside_the_listed_folders_halts(self):
-        """A path under no rule's folder is unlisted."""
-        self.deny(denial("Write", file_path="/etc/hosts"))
-        with self.assertRaises(HarnessHalt):
-            self.run_station()
 
     def test_a_tool_listed_by_name_alone_does_not_halt(self):
         """A rule with no brackets covers every request for its tool."""

@@ -111,7 +111,10 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
     It also says, whatever the lists hold, to run every command from the
     project root, never to `cd` into a subfolder, never to use `git -C`, to
     read files with the file tools, and to edit them with the Edit tool, never
-    with an inline script.
+    with an inline script. It says that when a call is denied, the station
+    reaches the same end with another tool on these lists, and halts with
+    Point `tool denied` and the denied command as Evidence only when no
+    allowed tool can finish the task.
 
     Reads nothing but its arguments, so a rule or folder edited in its inputs
     shows up in the next call.

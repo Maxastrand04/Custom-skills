@@ -760,7 +760,7 @@ class RunRouteTests(unittest.TestCase):
                             for c in self.w.claude_calls()))
 
     def test_every_station_is_told_a_denied_tool_is_a_halt(self):
-        """Every station's prompt says a denied tool call ends in a halt."""
+        """Every station's prompt names `tool denied` as the halt for a call nothing allowed can replace."""
         self.w.red_branch()
         orc.run(N, BRANCH, "major")
         self.assertTrue(all("tool denied" in c["prompt"] for c in self.w.claude_calls()))
@@ -791,7 +791,7 @@ class RunRouteTests(unittest.TestCase):
         orc.run(N, BRANCH, "major")
         for call in self.w.claude_calls():
             lines = call["prompt"].splitlines()
-            denied = next(i for i, line in enumerate(lines) if "A denied tool call is a halt" in line)
+            denied = next(i for i, line in enumerate(lines) if "tool denied" in line)
             yield lines[denied + 1]
 
     def test_the_command_rule_sits_beside_the_denied_tool_rule(self):
@@ -1019,42 +1019,6 @@ class DeniedToolTests(unittest.TestCase):
     def setUp(self):
         self.w = World(self)
         self.w.red_branch()
-
-    def unlisted(self, step="Report"):
-        self.w.script("implement-ticket", {"step": step,
-                                           "denials": [denial("WebFetch", url="https://example.com")]})
-
-    def test_an_unlisted_tool_ends_the_run_as_halt(self):
-        """A station that asked for a tool on neither list ends the run as halt."""
-        self.unlisted()
-        self.assertEqual(self.w.run().status, "halt")
-
-    def test_an_unlisted_tool_halts_even_after_a_green_run(self):
-        """The denial halts the run although the station ended green, so no later station starts."""
-        self.unlisted()
-        self.w.run()
-        self.assertEqual([s for s, _ in self.w.stations()], ["implement-ticket"])
-
-    def test_the_point_names_the_tool(self):
-        """The denial halt's point names the denied tool."""
-        self.unlisted()
-        self.assertIn("WebFetch", self.w.run().point)
-
-    def test_the_halt_takes_the_step_from_the_result_block(self):
-        """The denial halt's step is the one the station's result block named."""
-        self.unlisted(step="4. Green loop")
-        self.assertEqual(self.w.run().step, "4. Green loop")
-
-    def test_the_halt_names_harness_and_model(self):
-        """The denial halt names the harness and model the station ran on."""
-        self.unlisted()
-        outcome = self.w.run()
-        self.assertEqual((outcome.harness, outcome.model), ("claude", "sonnet"))
-
-    def test_an_unlisted_bash_command_ends_the_run_as_halt(self):
-        """A Bash command matching no rule on either list halts the run."""
-        self.w.script("implement-ticket", {"denials": [denial("Bash", command="curl https://example.com")]})
-        self.assertEqual(self.w.run().status, "halt")
 
     def test_a_denied_rm_does_not_halt(self):
         """A tool denied by a deny-list rule, such as `rm`, lets the run carry on."""

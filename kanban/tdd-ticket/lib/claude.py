@@ -13,7 +13,7 @@ import shutil
 import subprocess
 
 from lib import permissions
-from lib.harness import HarnessHalt
+from lib.harness import HarnessHalt, RunResult
 
 # The API error status `claude -p` reports for a model it rejects.
 _MODEL_NOT_FOUND = 404
@@ -103,7 +103,7 @@ class Claude:
         """True when `claude` is on PATH. Runs nothing."""
         return shutil.which("claude") is not None
 
-    def run(self, model: str, prompt: str) -> str:
+    def run(self, model: str, prompt: str) -> RunResult:
         """One headless `claude -p` run of `prompt` on `model`, with the
         spending cap, `permissions.ADDED_DIRS` as added folders, and
         `permissions.ALLOWED_TOOLS` and `DISALLOWED_TOOLS` as its lists.
@@ -116,18 +116,18 @@ class Claude:
         MCP server, so no MCP tool reaches it, whatever the user's or the
         project's settings configure.
 
-        Returns the session's final message, or "" when the session crashed
-        or spent its cap.
+        Returns a RunResult. Its `message` is the session's final message,
+        or "" when the session crashed or spent its cap. Its `denied` holds
+        every distinct request in Claude's `permission_denials` that matches
+        no rule in `ALLOWED_TOOLS` or `DISALLOWED_TOOLS`, first asked first,
+        as `Tool(target)`. A Bash request counts as unlisted when any command
+        it chains matches no rule. A request a rule in `DISALLOWED_TOOLS`
+        denied, such as `rm`, is left out, since those rules steer a station
+        to the allowed form. `denied` is () when Claude's output can't be
+        read.
 
-        Raises HarnessHalt:
-
-        - when Claude rejects `model`, its point naming the model, its
-          evidence Claude's error line, and its result "";
-        - after the session ends, when it asked for any tool that matches
-          no rule in `ALLOWED_TOOLS` or `DISALLOWED_TOOLS`, its point naming
-          every such tool and its result the session's final message. A
-          tool denied by a rule in `DISALLOWED_TOOLS`, such as `rm`, is not
-          a halt, since those rules steer a station to the allowed form.
+        Raises HarnessHalt when Claude rejects `model`, its point naming the
+        model, its evidence Claude's error line, and its result "".
         """
         guidance = permissions.guidance(
             permissions.ALLOWED_TOOLS, permissions.DISALLOWED_TOOLS, permissions.READ_DIRS
