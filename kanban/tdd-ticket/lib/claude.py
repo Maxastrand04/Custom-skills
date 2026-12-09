@@ -44,8 +44,23 @@ def _covers(body, command):
 
 
 def _under(path, folder):
-    path, folder = os.path.realpath(path), os.path.realpath(folder)
+    path = os.path.realpath(os.path.expanduser(path))
+    folder = os.path.realpath(os.path.expanduser(folder))
     return os.path.commonpath([path, folder]) == folder
+
+
+def _matches_path(path, body):
+    """True when `path` falls inside a path rule's `body`."""
+    if body.endswith("/**") or "*" not in body:
+        return _under(path, permissions.rule_folder(body))
+    if not _under(path, "."):
+        return False
+    rel = os.path.relpath(os.path.realpath(os.path.expanduser(path)), os.path.realpath("."))
+    rel = rel.replace(os.sep, "/")
+    pattern = body.removeprefix("./")
+    if pattern.startswith("**/"):
+        return fnmatch.fnmatchcase(os.path.basename(rel), pattern.removeprefix("**/"))
+    return "/" not in rel and fnmatch.fnmatchcase(rel, pattern)
 
 
 def _session_tools():
@@ -69,7 +84,7 @@ def _listed(tool, tool_input):
         return all(any(_covers(body, command) for body in bodies)
                    for command in _commands(tool_input.get("command", "")))
     path = tool_input.get("file_path") or tool_input.get("path")
-    return bool(path) and any(_under(path, permissions.rule_folder(body)) for body in bodies)
+    return bool(path) and any(_matches_path(path, body) for body in bodies)
 
 
 def _asked(denial):

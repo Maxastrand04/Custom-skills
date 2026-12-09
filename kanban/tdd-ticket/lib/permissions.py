@@ -64,9 +64,16 @@ ALLOWED_TOOLS = (
     "Bash(claude plugin test:*)",
 )
 
-# Deny wins over allow, so these cut the dangerous forms out of `git push:*`.
-# Each deny rule maps to the allowed form a station uses instead, which
-# `guidance` hands to every session.
+_SECRET_TOOLS = ("Read", "Glob", "Grep")
+_SECRET_PATHS = (
+    "~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**",
+    "./.env", "./.env.*", "./**/.env", "./**/.env.*",
+)
+_SECRET_REASON = "nothing; secret locations are off limits"
+
+# Deny wins over allow, so these cut the dangerous forms out of `git push:*`
+# and keep secret locations off limits. Each deny rule maps to the allowed form
+# a station uses instead, which `guidance` hands to every session.
 DISALLOWED_TOOLS = {
     "Bash(git push --force:*)": "a plain `git push`; a rejected push is a halt",
     "Bash(git push -f:*)": "a plain `git push`; a rejected push is a halt",
@@ -75,6 +82,7 @@ DISALLOWED_TOOLS = {
     "AskUserQuestion": "a halt block, since nobody reads the session",
     # Deletes go through `git rm`, which a commit records and the PR shows.
     "Bash(rm:*)": "`git rm`",
+    **{f"{tool}({path})": _SECRET_REASON for path in _SECRET_PATHS for tool in _SECRET_TOOLS},
 }
 
 
