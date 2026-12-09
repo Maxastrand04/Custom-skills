@@ -322,6 +322,20 @@ def denial(tool, **tool_input):
     return {"tool_name": tool, "tool_use_id": "toolu_1", "tool_input": tool_input}
 
 
+WEBFETCH = "WebFetch(https://example.com)"
+CURL = "Bash(curl https://example.com)"
+
+
+def webfetch():
+    """A denied WebFetch, which no allow or deny rule covers. The harness names it `WEBFETCH`."""
+    return denial("WebFetch", url="https://example.com")
+
+
+def curl():
+    """A denied `curl`, which no allow or deny rule covers. The harness names it `CURL`."""
+    return denial("Bash", command="curl https://example.com")
+
+
 MERGE = f"chore: #{N} merge main"
 GREEN = f"feat: #{N} implement green"
 HAND_MERGE = "Merge main by hand"
@@ -765,6 +779,20 @@ class RunRouteTests(unittest.TestCase):
         orc.run(N, BRANCH, "major")
         self.assertTrue(all("tool denied" in c["prompt"] for c in self.w.claude_calls()))
 
+    def test_every_station_is_told_to_try_another_allowed_tool(self):
+        """Every station's prompt says to reach the same end with another allowed tool when a call is denied."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            self.assertIn("reach the same end with another allowed tool", call["prompt"])
+
+    def test_no_station_is_told_not_to_work_around_a_denied_call(self):
+        """No station's prompt tells it not to work around a denied call."""
+        self.w.red_branch()
+        orc.run(N, BRANCH, "major")
+        for call in self.w.claude_calls():
+            self.assertNotIn("don't work around it", call["prompt"])
+
     def test_every_station_is_told_not_to_join_commands(self):
         """Every station's prompt says no `;`, `&&` or `|` joining commands."""
         self.w.red_branch()
@@ -1029,6 +1057,83 @@ class DeniedToolTests(unittest.TestCase):
         """A force push, denied by its deny-list rule, lets the run carry on."""
         self.w.script("implement-ticket", {"denials": [denial("Bash", command="git push --force origin HEAD")]})
         self.assertEqual(self.w.run().status, "done")
+
+    def test_an_unlisted_call_lets_the_route_finish(self):
+        """A station with an unlisted denied call that finishes green lets the run end done."""
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        self.assertEqual(self.w.run().status, "done")
+
+    def test_an_unlisted_call_lets_later_stations_start(self):
+        """Every station after one with an unlisted denied call still runs."""
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        self.w.run()
+        self.assertEqual([s for s, _ in self.w.stations()],
+                         ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"])
+
+    def test_the_call_is_recorded_under_its_station(self):
+        """The run's Outcome lists the unlisted call under the station that asked for it."""
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        self.assertEqual(self.w.run().denied, {"implement-ticket": (WEBFETCH,)})
+
+    def test_a_deny_list_call_never_reaches_the_outcome(self):
+        """A call a deny-list rule covers is left out while an unlisted call beside it is kept."""
+        self.w.script("implement-ticket", {"denials": [denial("Bash", command="rm tests/old.py"), webfetch()]})
+        self.assertEqual(self.w.run().denied, {"implement-ticket": (WEBFETCH,)})
+
+    def test_stations_appear_in_route_order(self):
+        """Stations with unlisted calls appear in the order the route runs them."""
+        self.w.script("unit-test-ticket", {"denials": [curl()]})
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        self.assertEqual(list(self.w.run().denied), ["implement-ticket", "unit-test-ticket"])
+
+    def test_a_retried_stations_calls_appear_once(self):
+        """The same unlisted call in a failed first attempt and its retry appears once under the station."""
+        self.w.script("implement-ticket", {"result": "none", "denials": [webfetch()]},
+                      {"denials": [webfetch()]})
+        self.assertEqual(self.w.run().denied, {"implement-ticket": (WEBFETCH,)})
+
+    def test_a_failed_first_attempts_calls_survive_the_retry(self):
+        """Unlisted calls from a failed first attempt appear beside the retry's own."""
+        self.w.script("implement-ticket", {"result": "none", "denials": [webfetch()]},
+                      {"denials": [curl()]})
+        self.assertEqual(self.w.run().denied, {"implement-ticket": (WEBFETCH, CURL)})
+
+    def test_a_station_failing_twice_keeps_its_calls(self):
+        """A station that omits its result block twice ends the run as halt with its unlisted calls listed."""
+        self.w.script("implement-ticket", {"result": "none", "denials": [webfetch()]}, {"result": "none"})
+        self.assertEqual(self.w.run().denied, {"implement-ticket": (WEBFETCH,)})
+
+    def test_a_later_halt_keeps_earlier_stations_calls(self):
+        """A run that halts at a later station still lists the calls of stations before it."""
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        self.w.script("refactor-ticket", {"result": "halt", "commits": [], "step": "5. Records",
+                                          "point": "Amend ADR-0001?"})
+        self.assertEqual(self.w.run().denied, {"implement-ticket": (WEBFETCH,)})
+
+    def test_a_tool_denied_halt_keeps_its_own_calls(self):
+        """A station that halts on `tool denied` lists the call it couldn't work around."""
+        self.w.script("implement-ticket", {"result": "halt", "commits": [], "point": "tool denied",
+                                           "evidence": "curl https://example.com", "denials": [curl()]})
+        self.assertEqual(self.w.run().denied, {"implement-ticket": (CURL,)})
+
+    def test_a_restart_lists_only_its_own_calls(self):
+        """A restarted run lists the calls of its own stations, none from the run before it."""
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        self.w.script("refactor-ticket", {"result": "halt", "commits": [], "step": "5. Records",
+                                          "point": "Amend ADR-0001?"})
+        self.w.script("unit-test-ticket", {"denials": [curl()]})
+        halted = self.w.run()
+        resumed = self.w.run(resume=orc.Resume(station="refactor-ticket", step=halted.step,
+                                               answers=("keep it",), harness=halted.harness,
+                                               model=halted.model))
+        self.assertEqual(resumed.denied, {"unit-test-ticket": (CURL,)})
+
+    def test_the_call_is_never_posted_to_github(self):
+        """The unlisted call reaches the Outcome but no `gh` call carries it."""
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        outcome = self.w.run()
+        posted = [c for c in self.w.gh_calls() if any("example.com" in str(arg) for arg in c)]
+        self.assertEqual((outcome.denied, posted), ({"implement-ticket": (WEBFETCH,)}, []))
 
 
 class ArchitectCommitTests(unittest.TestCase):
@@ -2200,6 +2305,53 @@ class CommandLineTests(unittest.TestCase):
         """A done run prints pr-ticket's report verbatim."""
         self.w.red_branch()
         self.assertIn(REPORT, self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[1])
+
+    def denied_lines(self, out):
+        return [l for l in out.splitlines() if l.startswith("Denied")]
+
+    def test_a_done_run_prints_a_denied_line(self):
+        """A done run prints each unlisted call as a `Denied` line naming its station."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
+        self.assertIn(f"Denied    implement-ticket: {WEBFETCH}", out.splitlines())
+
+    def test_a_done_run_with_unlisted_calls_returns_0(self):
+        """A done run with unlisted calls still returns 0."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        self.assertEqual(self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")[0], 0)
+
+    def test_each_unlisted_call_gets_its_own_denied_line(self):
+        """Two unlisted calls under one station print as two `Denied` lines, in order."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"denials": [webfetch(), curl()]})
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
+        self.assertEqual(self.denied_lines(out),
+                         [f"Denied    implement-ticket: {WEBFETCH}", f"Denied    implement-ticket: {CURL}"])
+
+    def test_denied_lines_come_before_the_report(self):
+        """`Denied` lines sit among the fields, before pr-ticket's report."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
+        lines = out.splitlines()
+        self.assertLess(lines.index(f"Denied    implement-ticket: {WEBFETCH}"),
+                        lines.index(REPORT.splitlines()[0]))
+
+    def test_a_halted_run_prints_its_denied_lines(self):
+        """A run that halts still prints the `Denied` lines of the stations that ran."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"denials": [webfetch()]})
+        self.w.script("refactor-ticket", {"result": "halt", "commits": [], "point": "Amend ADR-0001?"})
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
+        self.assertIn(f"Denied    implement-ticket: {WEBFETCH}", out.splitlines())
+
+    def test_a_run_without_unlisted_calls_prints_no_denied_line(self):
+        """A run without unlisted calls prints no `Denied` line."""
+        self.w.red_branch()
+        _, out = self.main("run", "7", BRANCH, "major", "--acceptance", "exit 0")
+        self.assertEqual(self.denied_lines(out), [])
 
     def test_run_halt_returns_3(self):
         """A halted run returns 3."""

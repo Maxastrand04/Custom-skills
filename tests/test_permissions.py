@@ -150,6 +150,14 @@ class GuidanceTests(unittest.TestCase):
         """A station session's guidance tells it to edit files with the edit tool."""
         self.assertIn("edit files with the Edit tool", guidance())
 
+    def test_names_the_tool_denied_halt(self):
+        """The session guidance tells a station to halt with Point `tool denied` when no allowed tool can finish."""
+        self.assertIn("tool denied", guidance())
+
+    def test_says_to_try_another_tool_when_a_call_is_denied(self):
+        """The session guidance tells a station to reach the same end with another tool when a call is denied."""
+        self.assertIn("When a call is denied, reach the same end with another tool", guidance())
+
 
 def allowed_without_asking(command):
     """Whether any Bash allow rule covers `command`."""
