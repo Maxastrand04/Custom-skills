@@ -791,7 +791,7 @@ class RunRouteTests(unittest.TestCase):
         orc.run(N, BRANCH, "major")
         for call in self.w.claude_calls():
             lines = call["prompt"].splitlines()
-            denied = next(i for i, line in enumerate(lines) if "tool denied" in line)
+            denied = next(i for i, line in enumerate(lines) if "A denied tool call is a detour" in line)
             yield lines[denied + 1]
 
     def test_the_command_rule_sits_beside_the_denied_tool_rule(self):
