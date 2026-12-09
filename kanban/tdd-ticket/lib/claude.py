@@ -145,11 +145,9 @@ class Claude:
             reply = json.loads(proc.stdout)
             result = reply.get("result") or ""
         except (OSError, ValueError, AttributeError):
-            return ""
+            return RunResult("")
         if reply.get("is_error") and reply.get("api_error_status") == _MODEL_NOT_FOUND:
             raise HarnessHalt(f"Claude rejected the model {model}", " ".join(result.split()))
         unlisted = [_asked(denial) for denial in reply.get("permission_denials") or []
                     if not _listed(denial.get("tool_name", ""), denial.get("tool_input") or {})]
-        if unlisted:
-            raise HarnessHalt(f"tool denied: {', '.join(dict.fromkeys(unlisted))}", result=result)
-        return result
+        return RunResult(result, tuple(dict.fromkeys(unlisted)))

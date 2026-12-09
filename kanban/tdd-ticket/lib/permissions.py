@@ -141,6 +141,8 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
         "Read files with the file tools (Read, Glob, Grep), not with shell commands.",
         "Never point git at a folder with `-C`; run git from the project root.",
         "Never pass an inline script to an interpreter through the shell; edit files with the Edit tool.",
+        "When a call is denied, reach the same end with another tool on these lists. Halt with Point "
+        "`tool denied` and the denied command as Evidence only when no allowed tool can finish the task.",
     ]
 
     def section(title, items):

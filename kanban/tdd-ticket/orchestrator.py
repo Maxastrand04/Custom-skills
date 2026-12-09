@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -366,6 +366,9 @@ def _run_command(args):
     for name, value in rows:
         if value:
             print(f"{name:<10}{value}")
+    for station, calls in outcome.denied.items():
+        for call in calls:
+            print(f"{'Denied':<10}{station}: {call}")
     if outcome.report:
         print(outcome.report)
     return {"done": 0, "stop": 1, "halt": 3, "not minor": 4}[outcome.status]
@@ -719,6 +722,14 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     failed validation. A failed `gh` call while measuring a branch that
     doesn't exist yet ends it as "stop".
     """
+    denied: dict[str, tuple[str, ...]] = {}
+    outcome = _run(issue, branch, level, resume, acceptance, settings, denied)
+    return replace(outcome, denied=denied)
+
+
+def _run(issue, branch, level, resume, acceptance, settings, denied):
+    """The body of `run`. Adds each station's unlisted calls to `denied` as
+    they come in, so every way out of the route keeps them."""
     if level not in _ROUTES:
         return Outcome(status="stop", point=f"Unknown level {level!r}. Use minor, medium or major.")
     route = _ROUTES[level]
@@ -780,8 +791,11 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
         while True:
             attempt += 1
             try:
-                result = harness.get(runner.harness, limits[runner.harness]).run(
+                ran = harness.get(runner.harness, limits[runner.harness]).run(
                     runner.model, session.prompt(station, issue, branch, step, answers))
+                result = ran.message
+                if ran.denied:
+                    denied[station] = tuple(dict.fromkeys((*denied.get(station, ()), *ran.denied)))
             except HarnessHalt as halt:
                 block = session.parse_block(halt.result)
                 return ended(_halt(station, runner, halt.point,
