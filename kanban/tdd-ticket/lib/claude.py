@@ -137,7 +137,8 @@ class Claude:
         Returns a RunResult, its `denied` read from Claude's
         `permission_denials` against `ALLOWED_TOOLS` and `DISALLOWED_TOOLS`.
         A Bash request counts as unlisted when any command it chains matches
-        no rule. Deny rules, such as `rm`, steer a station to the allowed
+        no rule, and a Read, Edit, Write, Glob or Grep request when its path
+        falls under no rule for its tool. Deny rules, such as `rm`, steer a station to the allowed
         form, which is why their denials are left out.
 
         Raises HarnessHalt when Claude rejects `model`, its point naming the

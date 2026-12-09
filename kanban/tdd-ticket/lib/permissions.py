@@ -129,7 +129,9 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
       a station read;
     - every folder a Write or Edit rule lets a station change, the project
       for `./**` and the absolute folder for a `//` body, such as `/tmp`;
-    - every deny rule, beside the allowed form from `disallowed`.
+    - every command, tool or location a deny rule blocks, such as `rm` for
+      `Bash(rm:*)` or `~/.ssh` for `Read(~/.ssh/**)`, beside the allowed form
+      from `disallowed`.
 
     It also says, whatever the lists hold, to run every command from the
     project root, never to `cd` into a subfolder, never to use `git -C`, to
