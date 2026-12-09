@@ -58,18 +58,6 @@ export function findTicket(
 export type Level = 'minor' | 'medium' | 'major'
 
 /**
- * Each level's route: the stations a ticket at that level runs, in order,
- * named as their skills are. `medium` and `major` start with architect-ticket,
- * the grill `tdd-ticket` runs before its orchestrator, since its `architect red`
- * commit is the first a station makes on the branch.
- */
-export const ROUTES: Readonly<Record<Level, readonly string[]>> = {
-  'minor': ['execute-ticket', 'review-diff', 'pr-ticket'],
-  'medium': ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
-  'major': ['architect-ticket', 'implement-ticket', 'refactor-ticket', 'unit-test-ticket', 'pr-ticket'],
-}
-
-/**
  * The environment variable naming this session's mailbox file, per ADR-0029.
  * The orchestrator's `lib/pane.py` reads the same name.
  */
@@ -747,16 +735,19 @@ async function openMailbox($: Engine, pane: Pane): Promise<void> {
     const path = `${dir}/inbox-${env.CLAUDE_CODE_SESSION_ID ?? 'session'}.json`
     pane.mailTimer?.cancel()
     pane.mailTimer = undefined
-    // The name is a literal, as the engine requires; it is INBOX_ENV.
     await $.env.set('TICKET_PANE_INBOX', path)
-    // Writing first makes sure the folder is there for the orchestrator, then the file goes.
-    await $.fs.write(path, '')
-    await $.fs.remove(path)
+    await clearMailbox($, path)
     pane.inbox = path
     pane.mailTimer = $.clock.every(MAILBOX_MS, () => void readMailbox($, pane).catch(() => undefined))
   } catch {
     pane.inbox = undefined
   }
+}
+
+/** Deletes any file at the mailbox `path` and makes sure its folder exists for the orchestrator to write into. */
+async function clearMailbox($: Engine, path: string): Promise<void> {
+  await $.fs.write(path, '')
+  await $.fs.remove(path)
 }
 
 /** Reads the mailbox once: an update replaces the held stations, any other text is dropped, and the file goes either way. */

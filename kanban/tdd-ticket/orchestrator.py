@@ -134,6 +134,12 @@ def _is_not_minor_halt(level, station, block):
     return level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied"
 
 
+def _pane_route(level):
+    """The route at `level` as the ticket pane shows it: architect-ticket, which ran in the grill, first on medium and major."""
+    route = _ROUTES[level]
+    return route if level == "minor" else ["architect-ticket", *route]
+
+
 def _checkout_problems(branch):
     """What keeps the current checkout from standing in for `origin/<branch>`."""
     problems = []
@@ -726,8 +732,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                            point=f"origin/{branch} doesn't end in #{issue}'s architect red commit. "
                                  "Run /architect-ticket first.")
 
-    # The route as the pane shows it: architect-ticket, which ran in the grill, first.
-    pane_route = route if level == "minor" else ["architect-ticket", *route]
+    pane_route = _pane_route(level)
     offset = len(pane_route) - len(route)
     at = 0
 
