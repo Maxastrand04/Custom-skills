@@ -726,7 +726,8 @@ async function writeDecision($: Engine, pane: Pane, id: number | undefined, deci
 
 /**
  * Sets this session's mailbox in the environment and starts reading it every second. Any file
- * already there is deleted. A failure leaves the pane without updates and raises nothing.
+ * already there is deleted. A failure, a refused `$.env.set` included, leaves the pane without
+ * updates and reading no file, and raises nothing.
  */
 async function openMailbox($: Engine, pane: Pane): Promise<void> {
   try {
@@ -735,7 +736,8 @@ async function openMailbox($: Engine, pane: Pane): Promise<void> {
     const path = `${dir}/inbox-${env.CLAUDE_CODE_SESSION_ID ?? 'session'}.json`
     pane.mailTimer?.cancel()
     pane.mailTimer = undefined
-    await $.env.set('TICKET_PANE_INBOX', path)
+    const { deny } = await $.env.set('TICKET_PANE_INBOX', path)
+    if (deny !== undefined) throw new Error(deny)
     await clearMailbox($, path)
     pane.inbox = path
     pane.mailTimer = $.clock.every(MAILBOX_MS, () => void readMailbox($, pane).catch(() => undefined))

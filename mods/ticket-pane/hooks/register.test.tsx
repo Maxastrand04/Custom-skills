@@ -81,6 +81,8 @@ function world(on: On, start: { branch?: string; issues?: Record<number, Issue>;
     // The file system in memory, and the environment the Mod sets.
     files: new Map<string, string>(),
     env: {} as Record<string, string | undefined>,
+    // The engine refuses the Mod's environment writes.
+    isEnvDenied: false,
   }
   const ran = (exitCode: number, stdout: string) => ({
     value: { exitCode, stdout, stderr: exitCode ? 'error' : '', isStdoutTruncated: false, isStderrTruncated: false },
@@ -111,6 +113,7 @@ function world(on: On, start: { branch?: string; issues?: Record<number, Issue>;
     },
   }))
   on('env.set', (_, e) => {
+    if (w.isEnvDenied) return { value: { deny: 'refused by policy' } }
     w.env[e.name] = e.value
     return { value: {} }
   })
@@ -1228,6 +1231,16 @@ test('the session start deletes a mailbox file left from before', async ($, on) 
   w.files.set(inbox(w), JSON.stringify(update(1)))
   await start($)
   expect(w.files.has(inbox(w))).toBe(false)
+})
+
+test('a refused mailbox variable leaves the pane reading no mailbox file', async ($, on) => {
+  const w = world(on)
+  w.isEnvDenied = true
+  const path = '/data/ticket-pane/inbox-session-1.json'
+  w.files.set(path, JSON.stringify(update(1)))
+  await start($)
+  await w.clock.advance(1000)
+  expect(w.files.get(path)).toBe(JSON.stringify(update(1)))
 })
 
 test('the Mod deletes the mailbox file once it reads an update', async ($, on) => {
