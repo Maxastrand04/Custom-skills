@@ -39,10 +39,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "kanban/tdd-ticket"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import orchestrator as orc  # noqa: E402
 from lib import github  # noqa: E402
 from lib.settings import SETTINGS_PATH  # noqa: E402
+from test_pane import MEDIUM, MINOR, Mailbox, expected, states  # noqa: E402
 
 N = 7
 BRANCH = "7-add-widgets"
@@ -2825,6 +2827,172 @@ class ResumeAtMergeTests(unittest.TestCase):
         self.w.set(checks={"*": PASS, HAND_MERGE: FAIL})
         outcome = self.resume(acceptance="exit 0")
         self.assertEqual((outcome.status, self.w.stations()[0][0]), ("done", "refactor-ticket"))
+
+
+SNAPSHOT = r'''
+import json, os, sys
+inbox = os.environ.get("TICKET_PANE_INBOX")
+text = open(inbox).read() if inbox and os.path.exists(inbox) else None
+with open(os.environ["PANE_SNAPSHOTS"], "a") as log:
+    log.write(json.dumps(text) + "\n")
+real = os.environ["REAL_FAKE_CLAUDE"]
+os.execv(sys.executable, [sys.executable, real, *sys.argv[1:]])
+'''
+
+
+class PaneUpdateTests(unittest.TestCase):
+    """What the pane would read at each station start, and after the run.
+
+    The fake `claude` is wrapped so each station start copies the mailbox as it
+    stands then.
+    """
+
+    def setUp(self):
+        self.w = World(self)
+        self.box = Mailbox(self)
+        real = self.w.bin / "fake-claude.py"
+        (self.w.bin / "claude").rename(real)
+        wrapper = self.w.bin / "claude"
+        wrapper.write_text(f"#!{sys.executable}\n{SNAPSHOT}")
+        wrapper.chmod(0o755)
+        self.log = self.w.dir / "snapshots.log"
+        os.environ["PANE_SNAPSHOTS"] = str(self.log)
+        os.environ["REAL_FAKE_CLAUDE"] = str(real)
+
+    def snapshots(self):
+        """The mailbox at each station session's start, oldest first, parsed; None where it was empty."""
+        lines = self.log.read_text().splitlines() if self.log.exists() else []
+        return [json.loads(text) if text else None for text in map(json.loads, lines)]
+
+    def test_the_first_update_on_major_shows_architect_done_and_implement_running(self):
+        """When implement-ticket starts on major, the pane holds architect done and implement running."""
+        self.w.red_branch()
+        self.w.run()
+        self.assertEqual(states(self.snapshots()[0]), expected(MEDIUM, 1))
+
+    def test_the_first_update_on_medium_shows_architect_done_and_implement_running(self):
+        """Medium sends the same first update as major."""
+        self.w.red_branch()
+        self.w.run("medium")
+        self.assertEqual(states(self.snapshots()[0]), expected(MEDIUM, 1))
+
+    def test_the_first_update_on_minor_shows_execute_running(self):
+        """When execute-ticket starts on minor, it is the first station and running."""
+        self.w.script("execute-ticket", {"branch": BRANCH})
+        self.w.run("minor")
+        self.assertEqual(states(self.snapshots()[0]), expected(MINOR, 0))
+
+    def test_the_running_station_starts_its_timer_during_the_run(self):
+        """The first running station's start time falls inside the run."""
+        self.w.red_branch()
+        before = time.time() * 1000
+        self.w.run()
+        after = time.time() * 1000
+        since = self.snapshots()[0]["stations"][1]["since"]
+        self.assertTrue(before - 1 <= since <= after + 1, since)
+
+    def test_an_accepted_station_shows_done_and_the_next_running(self):
+        """When refactor-ticket starts, implement-ticket is done and refactor running."""
+        self.w.red_branch()
+        self.w.run()
+        self.assertEqual(states(self.snapshots()[1]), expected(MEDIUM, 2))
+
+    def test_the_next_station_gets_a_new_start_time(self):
+        """Each accepted station's successor starts its own timer, no earlier than the last one's."""
+        self.w.red_branch()
+        self.w.run()
+        first, second = self.snapshots()[:2]
+        self.assertGreaterEqual(second["stations"][2]["since"], first["stations"][1]["since"])
+
+    def test_every_station_on_the_route_gets_its_running_update(self):
+        """Each station session starts with that station running."""
+        self.w.red_branch()
+        self.w.run()
+        running = [next(s["name"] for s in snap["stations"] if s["state"] == "running") for snap in self.snapshots()]
+        self.assertEqual(running, MEDIUM[1:])
+
+    def test_a_finished_run_leaves_every_station_done(self):
+        """After pr-ticket reports, the last update has every station done."""
+        self.w.red_branch()
+        self.w.run()
+        self.assertEqual(states(self.box.read()), [(name, "done") for name in MEDIUM])
+
+    def test_a_station_halt_leaves_that_station_halted(self):
+        """A station's own halt leaves it halted in the last update."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "halt", "commits": []})
+        self.w.run()
+        self.assertEqual(states(self.box.read()), expected(MEDIUM, 1, "halted"))
+
+    def test_a_halted_station_carries_no_start_time(self):
+        """The halted station in the last update has no `since`."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "halt", "commits": []})
+        self.w.run()
+        self.assertNotIn("since", self.box.read()["stations"][1])
+
+    def test_a_second_failed_validation_leaves_the_station_halted(self):
+        """A station that fails validation twice is halted in the last update."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "none"}, {"result": "none"})
+        self.w.run()
+        self.assertEqual(states(self.box.read()), expected(MEDIUM, 1, "halted"))
+
+    def test_not_minor_leaves_execute_halted(self):
+        """An execute-ticket halt that ends the run as not minor leaves it halted."""
+        self.w.branch()
+        self.w.script("execute-ticket", {"result": "halt", "commits": [], "point": "needs an ADR"})
+        self.w.run("minor")
+        self.assertEqual(states(self.box.read()), expected(MINOR, 0, "halted"))
+
+    def test_a_resumed_run_shows_earlier_stations_done_and_the_resumed_one_running(self):
+        """A restart at refactor-ticket first sends architect and implement done, refactor running."""
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        self.w.run(resume=orc.Resume(station="refactor-ticket", step="5. Records", answers=("keep it",),
+                                     harness="claude", model="opus"))
+        self.assertEqual(states(self.snapshots()[0]), expected(MEDIUM, 2))
+
+    def test_a_resumed_run_gives_the_resumed_station_a_new_start_time(self):
+        """The resumed station's start time falls inside the restarted run."""
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.push()
+        before = time.time() * 1000
+        self.w.run(resume=orc.Resume(station="refactor-ticket", step="5. Records", answers=(),
+                                     harness="claude", model="opus"))
+        since = self.snapshots()[0]["stations"][2]["since"]
+        self.assertGreaterEqual(since, before - 1)
+
+    def test_a_rerun_keeps_the_station_start_time(self):
+        """A rerun after a failed validation sends nothing, so the running station keeps its start time."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "none"}, {})
+        self.w.run()
+        first, rerun = self.snapshots()[:2]
+        self.assertEqual(rerun["stations"][1]["since"], first["stations"][1]["since"])
+
+    def halted_then(self):
+        """A run that halts at implement-ticket, leaving its update in the mailbox."""
+        self.w.red_branch()
+        self.w.script("implement-ticket", {"result": "halt", "commits": []})
+        self.w.run()
+        return self.box.read()
+
+    def test_a_stop_before_the_first_station_leaves_the_last_update(self):
+        """A restart that stops on an unknown harness sends nothing over the earlier halt."""
+        self.halted_then()
+        self.w.run(resume=orc.Resume(station="implement-ticket", step="4. Green loop", answers=(),
+                                     harness="nope", model="opus"))
+        self.assertEqual(states(self.box.read()), expected(MEDIUM, 1, "halted"))
+
+    def test_a_settings_stop_leaves_the_last_update(self):
+        """A run that stops on a broken settings file sends nothing over the earlier halt."""
+        self.halted_then()
+        self.w.settings_path.write_text("{")
+        self.w.run()
+        self.assertEqual(states(self.box.read()), expected(MEDIUM, 1, "halted"))
 
 
 if __name__ == "__main__":
