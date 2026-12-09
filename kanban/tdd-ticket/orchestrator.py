@@ -675,6 +675,23 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     station fails validation. A `resume.harness` no harness piece exists for,
     or one not installed, ends the run as "stop".
 
+    The run tells the ticket pane where it stands through `lib.pane.send`,
+    on the route as the pane shows it: architect-ticket first on "medium"
+    and "major", then the route above. It sends:
+
+    - once every check before the first station passes, that station
+      `running`, architect-ticket `done` before it. With `resume`, the
+      resumed station `running` and every station before it `done`, a
+      `merge` step included.
+    - when a station passes validation, the next station `running`.
+    - when the run ends as "halt", "not minor" or "stop" once a station has
+      started, that station `halted`.
+    - when pr-ticket reaches its report, every station `done`.
+
+    A rerun after a failed validation sends nothing, so the station keeps
+    its first start time. A "stop" before the first station sends nothing.
+    Sending never changes how the run goes, and the run reads nothing back.
+
     The run posts nothing on GitHub itself and reads no decisions comment. It
     writes no state file and never writes `settings`. Never raises for a
     station's failure; a crash, a missing result block or a spent cap is a
