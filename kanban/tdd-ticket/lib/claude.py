@@ -127,7 +127,7 @@ class Claude:
         read.
 
         Raises HarnessHalt when Claude rejects `model`, its point naming the
-        model, its evidence Claude's error line, and its result "".
+        model and its evidence Claude's error line.
         """
         guidance = permissions.guidance(
             permissions.ALLOWED_TOOLS, permissions.DISALLOWED_TOOLS, permissions.READ_DIRS

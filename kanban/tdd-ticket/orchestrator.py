@@ -664,9 +664,7 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     A HarnessHalt from the harness ends the run as a "halt" without a retry
     or validation, naming the station and the harness and model that raised
     it, with the HarnessHalt's `point` and `evidence`. Its `step` is the
-    step named by the result block in the HarnessHalt's `result`, or the
-    step the station started at when `result` holds no block, as with a
-    rejected model.
+    step the station started at.
 
     A call the harness denied never ends or retries the run by itself. The
     station is judged on its RunResult's `message` as usual, and the run
@@ -797,9 +795,7 @@ def _run(issue, branch, level, resume, acceptance, settings, denied):
                 if ran.denied:
                     denied[station] = tuple(dict.fromkeys((*denied.get(station, ()), *ran.denied)))
             except HarnessHalt as halt:
-                block = session.parse_block(halt.result)
-                return ended(_halt(station, runner, halt.point,
-                                   step=block["Step"] if block else step, evidence=halt.evidence))
+                return ended(_halt(station, runner, halt.point, step=step, evidence=halt.evidence))
             block = session.parse_block(result)
 
             if station == "pr-ticket":
