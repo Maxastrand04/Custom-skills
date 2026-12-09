@@ -109,7 +109,8 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
     --allowedTools` spells them), and `added` a sequence of extra readable
     folders outside the project. The text names, each once:
 
-    - every tool an allow rule names by name alone, such as `Skill`;
+    - every tool an allow rule names by name alone, such as `Skill`, and every
+      scoped search tool such as `Glob` and `Grep` with its folder;
     - every Bash command prefix, as the command a station types, such as
       `git status` for `Bash(git status:*)`;
     - the project, every folder in `added`, and every file an allow rule lets
@@ -120,11 +121,11 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
 
     It also says, whatever the lists hold, to run every command from the
     project root, never to `cd` into a subfolder, never to use `git -C`, to
-    read files with the file tools, and to edit them with the Edit tool, never
-    with an inline script. It says that when a call is denied, the station
-    reaches the same end with another tool on these lists, and halts with
-    Point `tool denied` and the denied command as Evidence only when no
-    allowed tool can finish the task.
+    read files with Read, find files with Glob, search text with Grep, and to
+    edit files with the Edit tool, never with an inline script. It says that
+    when a call is denied, the station reaches the same end with another tool
+    on these lists, and halts with Point `tool denied` and the denied command
+    as Evidence only when no allowed tool can finish the task.
 
     Reads nothing but its arguments, so a rule or folder edited in its inputs
     shows up in the next call.
@@ -141,6 +142,9 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
             commands.append(body.removesuffix(":*"))
         elif name == "Read":
             reads.append(body)
+        elif name in ("Glob", "Grep"):
+            folder = rule_folder(body)
+            tools.append(f"{name}, in {'the project' if folder == '.' else folder}")
         else:
             folder = rule_folder(body)
             folders.setdefault("the project" if folder == "." else folder, []).append(name)
@@ -148,7 +152,7 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
     lines = [
         "Nobody can approve a request in this session. Use only what is listed here.",
         "Run every command from the project root, one command per call. Never `cd` into a subfolder.",
-        "Read files with the file tools (Read, Glob, Grep), not with shell commands.",
+        "Read files with Read, find files with Glob, and search text with Grep, not with shell commands.",
         "Never point git at a folder with `-C`; run git from the project root.",
         "Never pass an inline script to an interpreter through the shell; edit files with the Edit tool.",
         "When a call is denied, reach the same end with another tool on these lists. Halt with Point "
@@ -171,6 +175,9 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
         if not instead:
             raise ValueError(f"deny rule {rule} has no allowed form")
         name, body = parse_rule(rule)
-        denied.append(f"`{name if body is None else body.removesuffix(':*')}`: use {instead}")
+        shown = name if body is None else (
+            rule_folder(body) if body.endswith("/**") else body.removesuffix(":*")
+        )
+        denied.append(f"`{shown}`: use {instead}")
     section("Denied, each with what to use instead:", denied)
     return "\n".join(lines)
