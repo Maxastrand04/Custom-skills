@@ -36,6 +36,8 @@ ALLOWED_TOOLS = (
     "Skill", "Agent",
     # Code in the project, and comment bodies written outside it.
     "Edit(./**)", "Write(./**)", "Edit(//tmp/**)", "Write(//tmp/**)",
+    # Searching the project for files and text.
+    "Glob(./**)", "Grep(./**)",
     # The glossary the user's CLAUDE.md tells every session to gloss against.
     "Read(~/.claude/glossary.md)",
     # Reading git.
@@ -62,9 +64,17 @@ ALLOWED_TOOLS = (
     "Bash(claude plugin test:*)",
 )
 
-# Deny wins over allow, so these cut the dangerous forms out of `git push:*`.
-# Each deny rule maps to the allowed form a station uses instead, which
-# `guidance` hands to every session.
+_SEARCH_TOOLS = ("Glob", "Grep")
+_SECRET_TOOLS = ("Read", *_SEARCH_TOOLS)
+_SECRET_PATHS = (
+    "~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**",
+    "./.env", "./.env.*", "./**/.env", "./**/.env.*",
+)
+_SECRET_REASON = "nothing; secret locations are off limits"
+
+# Deny wins over allow, so these cut the dangerous forms out of `git push:*`
+# and keep secret locations off limits. Each deny rule maps to the allowed form
+# a station uses instead, which `guidance` hands to every session.
 DISALLOWED_TOOLS = {
     "Bash(git push --force:*)": "a plain `git push`; a rejected push is a halt",
     "Bash(git push -f:*)": "a plain `git push`; a rejected push is a halt",
@@ -73,6 +83,7 @@ DISALLOWED_TOOLS = {
     "AskUserQuestion": "a halt block, since nobody reads the session",
     # Deletes go through `git rm`, which a commit records and the PR shows.
     "Bash(rm:*)": "`git rm`",
+    **{f"{tool}({path})": _SECRET_REASON for path in _SECRET_PATHS for tool in _SECRET_TOOLS},
 }
 
 
@@ -90,6 +101,17 @@ def rule_folder(body):
     return body.removesuffix("/**").replace("//", "/", 1)
 
 
+def _folder_label(body):
+    folder = rule_folder(body)
+    return "the project" if folder == "." else folder
+
+
+def _deny_label(name, body):
+    if body is None:
+        return name
+    return rule_folder(body) if body.endswith("/**") else body.removesuffix(":*")
+
+
 def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS):
     """The text a Claude station session gets before its prompt, telling it
     what it may run.
@@ -99,22 +121,25 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
     --allowedTools` spells them), and `added` a sequence of extra readable
     folders outside the project. The text names, each once:
 
-    - every tool an allow rule names by name alone, such as `Skill`;
+    - every tool an allow rule names by name alone, such as `Skill`, and every
+      scoped search tool such as `Glob` and `Grep` with its folder;
     - every Bash command prefix, as the command a station types, such as
       `git status` for `Bash(git status:*)`;
     - the project, every folder in `added`, and every file an allow rule lets
       a station read;
     - every folder a Write or Edit rule lets a station change, the project
       for `./**` and the absolute folder for a `//` body, such as `/tmp`;
-    - every deny rule, beside the allowed form from `disallowed`.
+    - every command, tool or location a deny rule blocks, such as `rm` for
+      `Bash(rm:*)` or `~/.ssh` for `Read(~/.ssh/**)`, beside the allowed form
+      from `disallowed`.
 
     It also says, whatever the lists hold, to run every command from the
     project root, never to `cd` into a subfolder, never to use `git -C`, to
-    read files with the file tools, and to edit them with the Edit tool, never
-    with an inline script. It says that when a call is denied, the station
-    reaches the same end with another tool on these lists, and halts with
-    Point `tool denied` and the denied command as Evidence only when no
-    allowed tool can finish the task.
+    read files with Read, find files with Glob, search text with Grep, and to
+    edit files with the Edit tool, never with an inline script. It says that
+    when a call is denied, the station reaches the same end with another tool
+    on these lists, and halts with Point `tool denied` and the denied command
+    as Evidence only when no allowed tool can finish the task.
 
     Reads nothing but its arguments, so a rule or folder edited in its inputs
     shows up in the next call.
@@ -131,14 +156,15 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
             commands.append(body.removesuffix(":*"))
         elif name == "Read":
             reads.append(body)
+        elif name in _SEARCH_TOOLS:
+            tools.append(f"{name}, in {_folder_label(body)}")
         else:
-            folder = rule_folder(body)
-            folders.setdefault("the project" if folder == "." else folder, []).append(name)
+            folders.setdefault(_folder_label(body), []).append(name)
 
     lines = [
         "Nobody can approve a request in this session. Use only what is listed here.",
         "Run every command from the project root, one command per call. Never `cd` into a subfolder.",
-        "Read files with the file tools (Read, Glob, Grep), not with shell commands.",
+        "Read files with Read, find files with Glob, and search text with Grep, not with shell commands.",
         "Never point git at a folder with `-C`; run git from the project root.",
         "Never pass an inline script to an interpreter through the shell; edit files with the Edit tool.",
         "When a call is denied, reach the same end with another tool on these lists. Halt with Point "
@@ -161,6 +187,6 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
         if not instead:
             raise ValueError(f"deny rule {rule} has no allowed form")
         name, body = parse_rule(rule)
-        denied.append(f"`{name if body is None else body.removesuffix(':*')}`: use {instead}")
+        denied.append(f"`{_deny_label(name, body)}`: use {instead}")
     section("Denied, each with what to use instead:", denied)
     return "\n".join(lines)

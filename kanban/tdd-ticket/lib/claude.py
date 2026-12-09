@@ -43,9 +43,26 @@ def _covers(body, command):
     return fnmatch.fnmatchcase(command, body)
 
 
+def _resolve(path):
+    return os.path.realpath(os.path.expanduser(path))
+
+
 def _under(path, folder):
-    path, folder = os.path.realpath(path), os.path.realpath(folder)
-    return os.path.commonpath([path, folder]) == folder
+    resolved, root = _resolve(path), _resolve(folder)
+    return os.path.commonpath([resolved, root]) == root
+
+
+def _matches_path(path, body):
+    """True when `path` falls inside a path rule's `body`."""
+    if body.endswith("/**") or "*" not in body:
+        return _under(path, permissions.rule_folder(body))
+    if not _under(path, "."):
+        return False
+    rel = os.path.relpath(_resolve(path), _resolve(".")).replace(os.sep, "/")
+    pattern = body.removeprefix("./")
+    if pattern.startswith("**/"):
+        return fnmatch.fnmatchcase(os.path.basename(rel), pattern.removeprefix("**/"))
+    return "/" not in rel and fnmatch.fnmatchcase(rel, pattern)
 
 
 def _session_tools():
@@ -68,14 +85,15 @@ def _listed(tool, tool_input):
     if tool == "Bash":
         return all(any(_covers(body, command) for body in bodies)
                    for command in _commands(tool_input.get("command", "")))
-    path = tool_input.get("file_path")
-    return bool(path) and any(_under(path, permissions.rule_folder(body)) for body in bodies)
+    path = tool_input.get("file_path") or tool_input.get("path")
+    return bool(path) and any(_matches_path(path, body) for body in bodies)
 
 
 def _asked(denial):
     """One denied request as a line: the tool and what it was pointed at."""
     given = denial.get("tool_input") or {}
-    target = next((given[key] for key in ("command", "file_path", "url") if given.get(key)), "")
+    target = next((given[key] for key in ("command", "file_path", "path", "url")
+                   if given.get(key)), "")
     tool = denial.get("tool_name", "")
     return f"{tool}({' '.join(str(target).split())})" if target else tool
 
@@ -119,7 +137,8 @@ class Claude:
         Returns a RunResult, its `denied` read from Claude's
         `permission_denials` against `ALLOWED_TOOLS` and `DISALLOWED_TOOLS`.
         A Bash request counts as unlisted when any command it chains matches
-        no rule. Deny rules, such as `rm`, steer a station to the allowed
+        no rule, and a Read, Edit, Write, Glob or Grep request when its path
+        falls under no rule for its tool. Deny rules, such as `rm`, steer a station to the allowed
         form, which is why their denials are left out.
 
         Raises HarnessHalt when Claude rejects `model`, its point naming the
