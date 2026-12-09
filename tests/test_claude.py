@@ -1,5 +1,6 @@
 """Tests for the Claude Code harness, run against the orchestrator tests' fake `claude`."""
 
+import os
 import re
 import sys
 import unittest
@@ -144,6 +145,46 @@ class RunTests(unittest.TestCase):
         self.deny(denial("AskUserQuestion"))
         self.assertEqual(self.unlisted(), ())
 
+    def test_a_project_glob_is_not_reported_as_denied(self):
+        """A Glob search inside the project counts as listed and leaves `denied` empty."""
+        self.deny(denial("Glob", pattern="*.py", path="."))
+        self.assertEqual(self.unlisted(), ())
+
+    def test_a_project_grep_is_not_reported_as_denied(self):
+        """A Grep search inside the project counts as listed and leaves `denied` empty."""
+        self.deny(denial("Grep", pattern="def ", path="."))
+        self.assertEqual(self.unlisted(), ())
+
+    def test_a_glob_outside_the_project_is_reported_in_denied(self):
+        """A Glob on a path outside the project is reported in `denied`, naming the tool and path."""
+        self.deny(denial("Glob", pattern="*.conf", path="/etc"))
+        self.assertEqual(self.unlisted(), ("Glob(/etc)",))
+
+    def test_a_grep_outside_the_project_is_reported_in_denied(self):
+        """A Grep on a path outside the project is reported in `denied`, naming the tool and path."""
+        self.deny(denial("Grep", pattern="root", path="/etc"))
+        self.assertEqual(self.unlisted(), ("Grep(/etc)",))
+
+    def test_a_secret_folder_call_is_left_out_of_denied(self):
+        """A Glob, Grep, or Read on a secret folder is covered by the deny list and left out of `denied`."""
+        self.deny(
+            denial("Read", file_path=os.path.expanduser("~/.ssh/id_rsa")),
+            denial("Glob", path="~/.aws", pattern="*"),
+            denial("Grep", path=os.path.expanduser("~/.gnupg"), pattern="key"),
+            denial("Read", file_path="~/.config/gh/hosts.yml"),
+        )
+        self.assertEqual(self.unlisted(), ())
+
+    def test_a_project_env_file_call_is_left_out_of_denied(self):
+        """A Glob, Grep, or Read on a `.env` file in the project is covered by the deny list and left out of `denied`."""
+        self.deny(
+            denial("Read", file_path=".env"),
+            denial("Read", file_path="sub/.env.local"),
+            denial("Glob", path="sub/.env", pattern="*"),
+            denial("Grep", path=".env.production", pattern="SECRET"),
+        )
+        self.assertEqual(self.unlisted(), ())
+
 
 class SessionFlagsTests(unittest.TestCase):
     def setUp(self):
@@ -190,9 +231,36 @@ class SessionFlagsTests(unittest.TestCase):
             with self.subTest(tool=name):
                 self.assertIn(name, tools)
 
+    def flag_values(self, flag):
+        """Every argument following `flag` up to the next flag."""
+        if flag not in self.argv:
+            return []
+        values = []
+        for arg in self.argv[self.argv.index(flag) + 1:]:
+            if arg.startswith("-"):
+                break
+            values.append(arg)
+        return values
+
     def test_the_session_ignores_configured_mcp_servers(self):
         """`run` starts the session with `--strict-mcp-config`, so the user's MCP servers stay out."""
         self.assertIn("--strict-mcp-config", self.argv)
+
+    def test_glob_and_grep_project_rules_are_passed_in_allowed_tools(self):
+        """The harness passes project-scoped Glob and Grep rules to Claude via `--allowedTools`."""
+        allowed = self.flag_values("--allowedTools")
+        self.assertIn("Glob(./**)", allowed)
+        self.assertIn("Grep(./**)", allowed)
+        self.assertNotIn("Glob", allowed)
+        self.assertNotIn("Grep", allowed)
+
+    def test_secret_location_deny_rules_are_passed_in_disallowed_tools(self):
+        """The harness passes the secret-location deny rules to Claude via `--disallowedTools`."""
+        disallowed = self.flag_values("--disallowedTools")
+        for rule in ("Read(~/.ssh/**)", "Glob(~/.aws/**)", "Grep(~/.gnupg/**)",
+                     "Read(~/.config/gh/**)", "Read(./.env)", "Glob(./**/.env)", "Grep(./**/.env.*)"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, disallowed)
 
 
 if __name__ == "__main__":

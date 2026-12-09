@@ -158,6 +158,56 @@ class GuidanceTests(unittest.TestCase):
         """The session guidance tells a station to reach the same end with another tool when a call is denied."""
         self.assertIn("When a call is denied, reach the same end with another tool", guidance())
 
+    def test_names_glob_and_grep_among_tools_it_may_use(self):
+        """A station session's guidance names Glob and Grep under the tools it may use, not under writable folders."""
+        text = guidance()
+        tools_section = text.split("Tools you may use:\n", 1)[1].split("\n\n", 1)[0]
+        change_section = text.split("Folders you may change:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("Glob", tools_section)
+        self.assertIn("Grep", tools_section)
+        self.assertNotIn("Glob", change_section)
+        self.assertNotIn("Grep", change_section)
+
+    def test_names_glob_and_grep_as_the_way_to_find_files_and_text(self):
+        """A station session's guidance names Glob for finding files and Grep for searching text."""
+        text = guidance()
+        self.assertIn("find files with Glob", text)
+        self.assertIn("search text with Grep", text)
+
+    def test_names_secret_locations_as_off_limits(self):
+        """A station session's guidance names the secret locations as off limits."""
+        text = guidance()
+        self.assertIn("off limits", text)
+        for location in ("~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", ".env"):
+            with self.subTest(location=location):
+                self.assertIn(location, text)
+
+
+class SearchAndSecretRuleTests(unittest.TestCase):
+    def test_glob_is_allowed_in_the_project(self):
+        """The stations' allow list includes Glob limited to the project folder."""
+        self.assertIn("Glob(./**)", permissions.ALLOWED_TOOLS)
+        self.assertNotIn("Glob", permissions.ALLOWED_TOOLS)
+
+    def test_grep_is_allowed_in_the_project(self):
+        """The stations' allow list includes Grep limited to the project folder."""
+        self.assertIn("Grep(./**)", permissions.ALLOWED_TOOLS)
+        self.assertNotIn("Grep", permissions.ALLOWED_TOOLS)
+
+    def test_secret_folders_are_denied_for_every_search_and_read_tool(self):
+        """The stations' deny list blocks Read, Glob, and Grep on `~/.ssh`, `~/.aws`, `~/.gnupg`, and `~/.config/gh`."""
+        for tool in ("Read", "Glob", "Grep"):
+            for folder in ("~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**"):
+                with self.subTest(tool=tool, folder=folder):
+                    self.assertIn(f"{tool}({folder})", permissions.DISALLOWED_TOOLS)
+
+    def test_env_files_in_the_project_are_denied_for_every_search_and_read_tool(self):
+        """The stations' deny list blocks Read, Glob, and Grep on `.env` files anywhere in the project."""
+        for tool in ("Read", "Glob", "Grep"):
+            for pattern in ("./.env", "./.env.*", "./**/.env", "./**/.env.*"):
+                with self.subTest(tool=tool, pattern=pattern):
+                    self.assertIn(f"{tool}({pattern})", permissions.DISALLOWED_TOOLS)
+
 
 def allowed_without_asking(command):
     """Whether any Bash allow rule covers `command`."""
