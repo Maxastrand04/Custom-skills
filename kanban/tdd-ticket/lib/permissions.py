@@ -36,6 +36,8 @@ ALLOWED_TOOLS = (
     "Skill", "Agent",
     # Code in the project, and comment bodies written outside it.
     "Edit(./**)", "Write(./**)", "Edit(//tmp/**)", "Write(//tmp/**)",
+    # Searching the project for files and text.
+    "Glob(./**)", "Grep(./**)",
     # The glossary the user's CLAUDE.md tells every session to gloss against.
     "Read(~/.claude/glossary.md)",
     # Reading git.

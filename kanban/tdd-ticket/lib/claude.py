@@ -68,14 +68,15 @@ def _listed(tool, tool_input):
     if tool == "Bash":
         return all(any(_covers(body, command) for body in bodies)
                    for command in _commands(tool_input.get("command", "")))
-    path = tool_input.get("file_path")
+    path = tool_input.get("file_path") or tool_input.get("path")
     return bool(path) and any(_under(path, permissions.rule_folder(body)) for body in bodies)
 
 
 def _asked(denial):
     """One denied request as a line: the tool and what it was pointed at."""
     given = denial.get("tool_input") or {}
-    target = next((given[key] for key in ("command", "file_path", "url") if given.get(key)), "")
+    target = next((given[key] for key in ("command", "file_path", "path", "url", "pattern")
+                   if given.get(key)), "")
     tool = denial.get("tool_name", "")
     return f"{tool}({' '.join(str(target).split())})" if target else tool
 
