@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from lib import github, harness, session
+from lib import github, harness, pane, session
 from lib.harness import HarnessHalt
 from lib.settings import SETTINGS_PATH, SettingsError, load
 
@@ -132,6 +132,12 @@ def _block_halt(station, runner, block):
 def _is_not_minor_halt(level, station, block):
     """True when a minor-route execute-ticket halt means the ticket needs a grill."""
     return level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied"
+
+
+def _pane_route(level):
+    """The route at `level` as the ticket pane shows it: architect-ticket, which ran in the grill, first on medium and major."""
+    route = _ROUTES[level]
+    return route if level == "minor" else ["architect-ticket", *route]
 
 
 def _checkout_problems(branch):
@@ -675,6 +681,23 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     station fails validation. A `resume.harness` no harness piece exists for,
     or one not installed, ends the run as "stop".
 
+    The run tells the ticket pane where it stands through `lib.pane.send`,
+    on the route as the pane shows it: architect-ticket first on "medium"
+    and "major", then the route above. It sends:
+
+    - once every check before the first station passes, that station
+      `running`, architect-ticket `done` before it. With `resume`, the
+      resumed station `running` and every station before it `done`, a
+      `merge` step included.
+    - when a station passes validation, the next station `running`.
+    - when the run ends as "halt", "not minor" or "stop" once a station has
+      started, that station `halted`.
+    - when pr-ticket reaches its report, every station `done`.
+
+    A rerun after a failed validation sends nothing, so the station keeps
+    its first start time. A "stop" before the first station sends nothing.
+    Sending never changes how the run goes, and the run reads nothing back.
+
     The run posts nothing on GitHub itself and reads no decisions comment. It
     writes no state file and never writes `settings`. Never raises for a
     station's failure; a crash, a missing result block or a spent cap is a
@@ -709,9 +732,19 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                            point=f"origin/{branch} doesn't end in #{issue}'s architect red commit. "
                                  "Run /architect-ticket first.")
 
+    pane_route = _pane_route(level)
+    offset = len(pane_route) - len(route)
+    at = 0
+
+    def ended(outcome):
+        pane.send(pane_route, at, "halted")
+        return outcome
+
     first = route.index(resume.station) if resume else 0
     for index in range(first, len(route)):
         station = route[index]
+        at = index + offset
+        pane.send(pane_route, at)
         setting = config.stations[station]
         runner = _Runner(setting.harness, setting.model)
         resumed = resume is not None and index == first
@@ -722,12 +755,12 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
         if step == _MERGE_STEP:
             halted = _resume_at_merge(station, runner, issue, branch, acceptance)
             if halted:
-                return halted
+                return ended(halted)
             continue
         try:
             before = github.fetch_head(branch)
         except RuntimeError as error:
-            return Outcome(status="stop", point=str(error))
+            return ended(Outcome(status="stop", point=str(error)))
         attempt = 0
         while True:
             attempt += 1
@@ -736,15 +769,16 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
                     runner.model, session.prompt(station, issue, branch, step, answers))
             except HarnessHalt as halt:
                 block = session.parse_block(halt.result)
-                return _halt(station, runner, halt.point,
-                             step=block["Step"] if block else step, evidence=halt.evidence)
+                return ended(_halt(station, runner, halt.point,
+                                   step=block["Step"] if block else step, evidence=halt.evidence))
             block = session.parse_block(result)
 
             if station == "pr-ticket":
                 if block is None:
-                    return _halt(station, runner, "pr-ticket left no result block")
+                    return ended(_halt(station, runner, "pr-ticket left no result block"))
                 if block["Result"] != "green":
-                    return _block_halt(station, runner, block)
+                    return ended(_block_halt(station, runner, block))
+                pane.send(pane_route, len(pane_route))
                 pr = github.open_pr(branch)
                 return Outcome(status="done", pr_url=pr["url"] if pr else "",
                                report=session.report_before_block(result))
@@ -752,20 +786,20 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
             verdict = validate(station, issue, branch, before, result, acceptance)
             if block and block["Result"] == "halt" and not verdict.failures:
                 if _is_not_minor_halt(level, station, block):
-                    return Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"])
-                return _block_halt(station, runner, block)
+                    return ended(Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"]))
+                return ended(_block_halt(station, runner, block))
             if verdict.merge_point:
-                return _merge_halt(station, runner, verdict)
+                return ended(_merge_halt(station, runner, verdict))
             if verdict.no_checks:
-                return _no_checks_halt(station, runner, branch)
+                return ended(_no_checks_halt(station, runner, branch))
             if not verdict.failures:
                 break
             if attempt == 1:
                 step = block["Step"] if block else ""
                 runner = _Runner(setting.rerun_harness, setting.rerun_model)
                 continue
-            return _halt(station, runner, f"{station} failed validation twice",
-                         step=block["Step"] if block else "", evidence="; ".join(verdict.failures))
+            return ended(_halt(station, runner, f"{station} failed validation twice",
+                               step=block["Step"] if block else "", evidence="; ".join(verdict.failures)))
     return Outcome(status="stop", point="the route ended without a pr-ticket report")
 
 
