@@ -48,6 +48,8 @@ _MERGE_TREE_CONFLICT_EXIT = 1
 _NOT_ANCESTOR_EXIT = 1
 # The step of every merge halt, so no station may use it. See ADR-0025.
 _MERGE_STEP = "merge"
+# The width `run` pads each printed field name to, so the values line up.
+_NAME_WIDTH = 10
 # How long, and how often, a just-pushed merge commit without checks is read again.
 MERGE_CHECKS_TIMEOUT_SECONDS = 60
 MERGE_CHECKS_POLL_SECONDS = 10
@@ -362,13 +364,13 @@ def _run_command(args):
     rows = [("PR", outcome.pr_url), ("Station", outcome.station), ("Step", outcome.step),
             ("Point", outcome.point), ("Evidence", outcome.evidence),
             ("Options", outcome.options), ("Harness", outcome.harness), ("Model", outcome.model)]
-    print(f"{'Status':<10}{outcome.status}")
+    print(f"{'Status':<{_NAME_WIDTH}}{outcome.status}")
     for name, value in rows:
         if value:
-            print(f"{name:<10}{value}")
+            print(f"{name:<{_NAME_WIDTH}}{value}")
     for station, calls in outcome.denied.items():
         for call in calls:
-            print(f"{'Denied':<10}{station}: {call}")
+            print(f"{'Denied':<{_NAME_WIDTH}}{station}: {call}")
     if outcome.report:
         print(outcome.report)
     return {"done": 0, "stop": 1, "halt": 3, "not minor": 4}[outcome.status]

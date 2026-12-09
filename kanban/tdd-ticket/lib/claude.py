@@ -116,15 +116,11 @@ class Claude:
         MCP server, so no MCP tool reaches it, whatever the user's or the
         project's settings configure.
 
-        Returns a RunResult. Its `message` is the session's final message,
-        or "" when the session crashed or spent its cap. Its `denied` holds
-        every distinct request in Claude's `permission_denials` that matches
-        no rule in `ALLOWED_TOOLS` or `DISALLOWED_TOOLS`, first asked first,
-        as `Tool(target)`. A Bash request counts as unlisted when any command
-        it chains matches no rule. A request a rule in `DISALLOWED_TOOLS`
-        denied, such as `rm`, is left out, since those rules steer a station
-        to the allowed form. `denied` is () when Claude's output can't be
-        read.
+        Returns a RunResult, its `denied` read from Claude's
+        `permission_denials` against `ALLOWED_TOOLS` and `DISALLOWED_TOOLS`.
+        A Bash request counts as unlisted when any command it chains matches
+        no rule. Deny rules, such as `rm`, steer a station to the allowed
+        form, which is why their denials are left out.
 
         Raises HarnessHalt when Claude rejects `model`, its point naming the
         model and its evidence Claude's error line.
