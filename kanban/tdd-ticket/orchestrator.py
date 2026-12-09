@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -48,6 +48,8 @@ _MERGE_TREE_CONFLICT_EXIT = 1
 _NOT_ANCESTOR_EXIT = 1
 # The step of every merge halt, so no station may use it. See ADR-0025.
 _MERGE_STEP = "merge"
+# The width `run` pads each printed field name to, so the values line up.
+_NAME_WIDTH = 10
 # How long, and how often, a just-pushed merge commit without checks is read again.
 MERGE_CHECKS_TIMEOUT_SECONDS = 60
 MERGE_CHECKS_POLL_SECONDS = 10
@@ -362,10 +364,13 @@ def _run_command(args):
     rows = [("PR", outcome.pr_url), ("Station", outcome.station), ("Step", outcome.step),
             ("Point", outcome.point), ("Evidence", outcome.evidence),
             ("Options", outcome.options), ("Harness", outcome.harness), ("Model", outcome.model)]
-    print(f"{'Status':<10}{outcome.status}")
+    print(f"{'Status':<{_NAME_WIDTH}}{outcome.status}")
     for name, value in rows:
         if value:
-            print(f"{name:<10}{value}")
+            print(f"{name:<{_NAME_WIDTH}}{value}")
+    for station, calls in outcome.denied.items():
+        for call in calls:
+            print(f"{'Denied':<{_NAME_WIDTH}}{station}: {call}")
     if outcome.report:
         print(outcome.report)
     return {"done": 0, "stop": 1, "halt": 3, "not minor": 4}[outcome.status]
@@ -595,6 +600,15 @@ class Outcome:
       Not restartable.
 
     Fields that don't apply to a status are empty strings.
+
+    `denied` applies to every status. It maps each station that ran in this
+    invocation and asked for a call the harness's lists don't cover to
+    those calls, each once, first asked first, as the harness's RunResult
+    names them. Calls from every attempt of a station count, a failed first
+    attempt and a crashed one included. Stations appear in route order, and
+    a station with no such calls is absent, so it is {} when there were
+    none. Nothing outside this Outcome holds them: no file, no comment, no
+    later run.
     """
 
     status: str
@@ -607,6 +621,7 @@ class Outcome:
     harness: str = ""
     model: str = ""
     report: str = ""
+    denied: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def run(issue: int, branch: str, level: str, resume: Resume | None = None,
@@ -651,9 +666,12 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     A HarnessHalt from the harness ends the run as a "halt" without a retry
     or validation, naming the station and the harness and model that raised
     it, with the HarnessHalt's `point` and `evidence`. Its `step` is the
-    step named by the result block in the HarnessHalt's `result`, or the
-    step the station started at when `result` holds no block, as with a
-    rejected model.
+    step the station started at.
+
+    A call the harness denied never ends or retries the run by itself. The
+    station is judged on its RunResult's `message` as usual, and the run
+    adds its RunResult's `denied` calls under that station in the Outcome's
+    `denied`, whatever status the run ends on.
 
     On "medium" and "major", with no `resume`, the run first checks that
     `origin/<branch>` ends in this ticket's `architect red` commit, and ends
@@ -704,6 +722,14 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     failed validation. A failed `gh` call while measuring a branch that
     doesn't exist yet ends it as "stop".
     """
+    denied: dict[str, tuple[str, ...]] = {}
+    outcome = _run(issue, branch, level, resume, acceptance, settings, denied)
+    return replace(outcome, denied=denied)
+
+
+def _run(issue, branch, level, resume, acceptance, settings, denied):
+    """The body of `run`. Adds each station's unlisted calls to `denied` as
+    they come in, so every way out of the route keeps them."""
     if level not in _ROUTES:
         return Outcome(status="stop", point=f"Unknown level {level!r}. Use minor, medium or major.")
     route = _ROUTES[level]
@@ -765,12 +791,13 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
         while True:
             attempt += 1
             try:
-                result = harness.get(runner.harness, limits[runner.harness]).run(
+                ran = harness.get(runner.harness, limits[runner.harness]).run(
                     runner.model, session.prompt(station, issue, branch, step, answers))
+                result = ran.message
+                if ran.denied:
+                    denied[station] = tuple(dict.fromkeys((*denied.get(station, ()), *ran.denied)))
             except HarnessHalt as halt:
-                block = session.parse_block(halt.result)
-                return ended(_halt(station, runner, halt.point,
-                                   step=block["Step"] if block else step, evidence=halt.evidence))
+                return ended(_halt(station, runner, halt.point, step=step, evidence=halt.evidence))
             block = session.parse_block(result)
 
             if station == "pr-ticket":
@@ -1030,8 +1057,11 @@ def main(argv: list[str]) -> int:
 
     `run` prints the Outcome as aligned `Name      value` lines, `Status`
     first, then every non-empty field among `PR`, `Station`, `Step`, `Point`,
-    `Evidence`, `Options`, `Harness` and `Model`, then `report` verbatim. It returns
-    0 for "done", 1 for "stop", 3 for "halt" and 4 for "not minor".
+    `Evidence`, `Options`, `Harness` and `Model`, then one `Denied` line per
+    call in `denied`, as `Denied    <station>: <call>`, stations in route
+    order and each station's calls in order, then `report` verbatim. With
+    `denied` empty it prints no `Denied` line. It returns 0 for "done", 1
+    for "stop", 3 for "halt" and 4 for "not minor", whatever `denied` holds.
 
     Bad arguments, including `--answer` without `--resume`, a `--resume`
     station not on the level's route, an empty `--resume` harness or model,

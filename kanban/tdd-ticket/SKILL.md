@@ -43,7 +43,7 @@ It is **proven** when it exits non-zero and its output names the acceptance file
 
 ## 4. Run the orchestrator
 
-Run `orchestrator.py run <N> <branch> <level> --acceptance "<command>"` on `medium` and `major`, or `orchestrator.py run <N> <branch> minor` on `minor`, with the Bash tool and `run_in_background: true`, since a route takes a long time. When it exits, it has printed aligned `Name  value` lines, `Status` first. Act on its exit code:
+Run `orchestrator.py run <N> <branch> <level> --acceptance "<command>"` on `medium` and `major`, or `orchestrator.py run <N> <branch> minor` on `minor`, with the Bash tool and `run_in_background: true`, since a route takes a long time. When it exits, it has printed aligned `Name  value` lines, `Status` first. Act on its exit code, then relay its `Denied` lines:
 
 - **0, done.** Print the `PR` line, then every line after the fields, verbatim. Those are `pr-ticket`'s report. Stop.
 - **1, stop.** Print its `Point` line and stop.
@@ -56,6 +56,8 @@ Run `orchestrator.py run <N> <branch> <level> --acceptance "<command>"` on `medi
 
   Name no skill in it. Tell the user the same in chat and stop.
 - **Anything else.** Print its output and stop.
+
+**Denied calls.** Each `Denied    <station>: <call>` line names a tool call a station asked for that neither the allow list nor the deny list covers. Whatever the exit code, print every such line in chat, each followed by a one-line verdict of `allow`, `deny` or `skip` and the reason. Edit no allow or deny list, write them to no file, and post them on no PR. With no `Denied` line, print nothing extra.
 
 ## Escalation
 

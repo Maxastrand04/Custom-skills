@@ -149,6 +149,8 @@ Keep `--append-system-prompt` and do not replace the system prompt.
 
 Steering through the guidance, as #136 does, aims at the real cause. The allow list stays the enforcement, and the halt stays the backstop.
 
+> Since #145, an unlisted denied call no longer halts the station. The harness returns it, and the orchestrator lists it at the end of the run for the user to judge.
+
 Two optional, cheap hardening steps, both environment variables on the `subprocess.run` call in `Claude.run`:
 
 - Set `CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT=1` so a future model, or an experiment that picks the full prompt, cannot bring back the HEREDOC commit example. Captured today, it changes nothing in the request.

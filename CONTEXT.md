@@ -59,7 +59,7 @@ The program in `kanban/tdd-ticket/` that runs one **Ticket**'s stations after th
 _Avoid_: router, architect session, driver
 
 **Harness**:
-The agent CLI a station runs in, Claude Code or Antigravity (`agy`). Each harness carries its own allow and deny lists, builds from them the guidance every station session starts with, naming what the station may run, and hides every tool those lists don't allow. It has its own limit (a spending cap for Claude Code, a time cap for `agy`), and its own way of starting a headless run. A station's setting names a harness and a model, and the model is spelled the way that harness spells it.
+The agent CLI a station runs in, Claude Code or Antigravity (`agy`). Each harness carries its own allow and deny lists, builds from them the guidance every station session starts with, naming what the station may run, and hides every tool those lists don't allow. A call that neither list covers never halts the station; the harness returns it beside the session's final message, and the **Orchestrator** lists it at the end of the run for the user to judge. It has its own limit (a spending cap for Claude Code, a time cap for `agy`), and its own way of starting a headless run. A station's setting names a harness and a model, and the model is spelled the way that harness spells it.
 _Avoid_: agent, runner, worker, subagent
 
 **Escalation**:
