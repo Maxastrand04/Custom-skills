@@ -43,10 +43,13 @@ def _covers(body, command):
     return fnmatch.fnmatchcase(command, body)
 
 
+def _resolve(path):
+    return os.path.realpath(os.path.expanduser(path))
+
+
 def _under(path, folder):
-    path = os.path.realpath(os.path.expanduser(path))
-    folder = os.path.realpath(os.path.expanduser(folder))
-    return os.path.commonpath([path, folder]) == folder
+    resolved, root = _resolve(path), _resolve(folder)
+    return os.path.commonpath([resolved, root]) == root
 
 
 def _matches_path(path, body):
@@ -55,8 +58,7 @@ def _matches_path(path, body):
         return _under(path, permissions.rule_folder(body))
     if not _under(path, "."):
         return False
-    rel = os.path.relpath(os.path.realpath(os.path.expanduser(path)), os.path.realpath("."))
-    rel = rel.replace(os.sep, "/")
+    rel = os.path.relpath(_resolve(path), _resolve(".")).replace(os.sep, "/")
     pattern = body.removeprefix("./")
     if pattern.startswith("**/"):
         return fnmatch.fnmatchcase(os.path.basename(rel), pattern.removeprefix("**/"))
@@ -90,7 +92,7 @@ def _listed(tool, tool_input):
 def _asked(denial):
     """One denied request as a line: the tool and what it was pointed at."""
     given = denial.get("tool_input") or {}
-    target = next((given[key] for key in ("command", "file_path", "path", "url", "pattern")
+    target = next((given[key] for key in ("command", "file_path", "path", "url")
                    if given.get(key)), "")
     tool = denial.get("tool_name", "")
     return f"{tool}({' '.join(str(target).split())})" if target else tool

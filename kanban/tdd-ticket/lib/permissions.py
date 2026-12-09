@@ -64,7 +64,8 @@ ALLOWED_TOOLS = (
     "Bash(claude plugin test:*)",
 )
 
-_SECRET_TOOLS = ("Read", "Glob", "Grep")
+_SEARCH_TOOLS = ("Glob", "Grep")
+_SECRET_TOOLS = ("Read", *_SEARCH_TOOLS)
 _SECRET_PATHS = (
     "~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**",
     "./.env", "./.env.*", "./**/.env", "./**/.env.*",
@@ -98,6 +99,17 @@ def rule_folder(body):
     """The folder a path rule's body covers: `.` for `./**`, the project,
     and the absolute `/tmp` for `//tmp/**`."""
     return body.removesuffix("/**").replace("//", "/", 1)
+
+
+def _folder_label(body):
+    folder = rule_folder(body)
+    return "the project" if folder == "." else folder
+
+
+def _deny_label(name, body):
+    if body is None:
+        return name
+    return rule_folder(body) if body.endswith("/**") else body.removesuffix(":*")
 
 
 def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS):
@@ -142,12 +154,10 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
             commands.append(body.removesuffix(":*"))
         elif name == "Read":
             reads.append(body)
-        elif name in ("Glob", "Grep"):
-            folder = rule_folder(body)
-            tools.append(f"{name}, in {'the project' if folder == '.' else folder}")
+        elif name in _SEARCH_TOOLS:
+            tools.append(f"{name}, in {_folder_label(body)}")
         else:
-            folder = rule_folder(body)
-            folders.setdefault("the project" if folder == "." else folder, []).append(name)
+            folders.setdefault(_folder_label(body), []).append(name)
 
     lines = [
         "Nobody can approve a request in this session. Use only what is listed here.",
@@ -175,9 +185,6 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
         if not instead:
             raise ValueError(f"deny rule {rule} has no allowed form")
         name, body = parse_rule(rule)
-        shown = name if body is None else (
-            rule_folder(body) if body.endswith("/**") else body.removesuffix(":*")
-        )
-        denied.append(f"`{shown}`: use {instead}")
+        denied.append(f"`{_deny_label(name, body)}`: use {instead}")
     section("Denied, each with what to use instead:", denied)
     return "\n".join(lines)
