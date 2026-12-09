@@ -7,11 +7,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_orchestrator import World, denial  # noqa: E402
+from test_orchestrator import CURL, WEBFETCH, World, curl, denial, webfetch  # noqa: E402
 
 from lib import permissions  # noqa: E402
 from lib.claude import Claude  # noqa: E402
-from lib.harness import HarnessHalt  # noqa: E402
+from lib.harness import HarnessHalt, RunResult  # noqa: E402
 from lib.permissions import guidance  # noqa: E402
 
 
@@ -44,10 +44,13 @@ class RunTests(unittest.TestCase):
         self.claude = Claude({"budget_usd": 5})
 
     def run_station(self, model="sonnet"):
-        return self.claude.run(model, "implement-ticket")
+        return self.claude.run(model, "implement-ticket").message
 
     def deny(self, *denials):
         self.w.script("implement-ticket", {"denials": list(denials)})
+
+    def unlisted(self):
+        return self.claude.run("sonnet", "implement-ticket").denied
 
     def test_claude_is_installed_with_claude_on_path(self):
         """`installed` is True when a `claude` command is on PATH."""
@@ -83,53 +86,63 @@ class RunTests(unittest.TestCase):
         self.w.script("implement-ticket", {"api_error_status": 529})
         self.assertIn("Station   implement-ticket", self.run_station())
 
-    def test_an_unlisted_tool_raises_harness_halt(self):
-        """`run` raises HarnessHalt after a session that asked for an unlisted tool."""
-        self.deny(denial("WebFetch", url="https://example.com"))
-        with self.assertRaises(HarnessHalt):
-            self.run_station()
+    def test_run_returns_a_run_result(self):
+        """`run` returns a RunResult."""
+        self.assertIsInstance(self.claude.run("sonnet", "implement-ticket"), RunResult)
 
-    def test_the_denial_halt_carries_the_final_message(self):
-        """The denial HarnessHalt carries the session's final message, result block and all."""
-        self.w.script("implement-ticket", {"step": "4. Green loop",
-                                           "denials": [denial("WebFetch", url="https://example.com")]})
-        with self.assertRaises(HarnessHalt) as caught:
-            self.run_station()
-        self.assertIn("Step      4. Green loop", caught.exception.result)
+    def test_an_unlisted_call_does_not_raise(self):
+        """A session that asked for an unlisted tool returns its final message instead of raising."""
+        self.deny(webfetch())
+        self.assertIn("Station   implement-ticket", self.run_station())
 
-    def test_the_denial_halt_names_a_repeated_request_once(self):
-        """The same denied request twice appears once in the halt's point."""
-        self.deny(*[denial("WebFetch", url="https://example.com")] * 2)
-        with self.assertRaises(HarnessHalt) as caught:
-            self.run_station()
-        self.assertEqual(caught.exception.point, "tool denied: WebFetch(https://example.com)")
+    def test_the_unlisted_call_is_returned_beside_the_message(self):
+        """The unlisted call comes back in `denied`, naming the tool and its target."""
+        self.deny(webfetch())
+        self.assertEqual(self.unlisted(), (WEBFETCH,))
 
-    def test_an_unlisted_command_chained_after_a_listed_one_halts(self):
-        """Every command in a chain needs a rule, not only the first."""
+    def test_a_repeated_unlisted_call_appears_once(self):
+        """The same unlisted call asked twice in one session appears once."""
+        self.deny(webfetch(), webfetch())
+        self.assertEqual(self.unlisted(), (WEBFETCH,))
+
+    def test_unlisted_calls_keep_the_order_first_asked(self):
+        """Distinct unlisted calls come back in the order the session first asked for them."""
+        self.deny(curl(), webfetch(), curl())
+        self.assertEqual(self.unlisted(), (CURL, WEBFETCH))
+
+    def test_a_deny_list_call_is_left_out(self):
+        """A call a deny-list rule covers, such as `rm`, never appears in `denied`."""
+        self.deny(denial("Bash", command="rm tests/old.py"))
+        self.assertEqual(self.unlisted(), ())
+
+    def test_an_unlisted_command_chained_after_a_listed_one_is_returned(self):
+        """A Bash chain with one unlisted command appears in `denied`."""
         self.deny(denial("Bash", command="git status && curl https://example.com"))
-        with self.assertRaises(HarnessHalt):
-            self.run_station()
+        self.assertEqual(len(self.unlisted()), 1)
+
+    def test_a_session_without_denials_returns_none(self):
+        """A session with no denied calls returns an empty `denied`."""
+        self.assertEqual(self.unlisted(), ())
+
+    def test_an_unlisted_call_in_a_session_without_a_block_is_returned(self):
+        """A session that omits its result block still returns its unlisted calls."""
+        self.w.script("implement-ticket", {"result": "none", "denials": [webfetch()]})
+        self.assertEqual(self.unlisted(), (WEBFETCH,))
 
     def test_a_separator_inside_quotes_does_not_split_the_command(self):
         """A quoted `;` is part of its command, so a listed command stays listed."""
         self.deny(denial("Bash", command='git commit -m "a; b"'))
-        self.assertIn("Station", self.run_station())
+        self.assertEqual(self.unlisted(), ())
 
     def test_a_denied_write_inside_a_listed_folder_does_not_halt(self):
         """A path under a rule's folder counts as listed."""
         self.deny(denial("Write", file_path="/tmp/body.md"))
-        self.assertIn("Station", self.run_station())
-
-    def test_a_denied_write_outside_the_listed_folders_halts(self):
-        """A path under no rule's folder is unlisted."""
-        self.deny(denial("Write", file_path="/etc/hosts"))
-        with self.assertRaises(HarnessHalt):
-            self.run_station()
+        self.assertEqual(self.unlisted(), ())
 
     def test_a_tool_listed_by_name_alone_does_not_halt(self):
         """A rule with no brackets covers every request for its tool."""
         self.deny(denial("AskUserQuestion"))
-        self.assertIn("Station", self.run_station())
+        self.assertEqual(self.unlisted(), ())
 
 
 class SessionFlagsTests(unittest.TestCase):

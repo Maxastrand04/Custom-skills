@@ -7,25 +7,41 @@ extra folders and limits beside its code. See ADR-0018.
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import NamedTuple, Protocol
+
+
+class RunResult(NamedTuple):
+    """What one headless station session left: its final message and the
+    calls it asked for that the harness's lists don't cover.
+
+    `message` is the session's final message, or "" when the session
+    crashed or hit the harness's limit.
+
+    `denied` holds every distinct tool call the session asked for that
+    matches no rule on the harness's allow or deny list, in the order first
+    asked, each as one line naming the tool and its target, such as
+    `WebFetch(https://example.com)` or `Bash(curl https://example.com)`.
+    A call a deny rule covers never appears, and neither does a call an
+    allow rule covers. It is () when there were none, or when the session
+    crashed before reporting what it asked for.
+    """
+
+    message: str
+    denied: tuple[str, ...] = ()
 
 
 class HarnessHalt(Exception):
     """A station run the harness itself ended on a hard stop, such as a model
-    the CLI rejects or a tool outside the harness's lists.
+    the CLI rejects. A denied tool call is never one.
 
     `point` is one line saying what stopped it. `evidence` is what the CLI
-    reported, one line, or "". `result` is the session's final message when
-    the session ran to its end, as after a denied tool, so the caller can
-    read its result block; it is "" when no session ran, as with a rejected
-    model.
+    reported, one line, or "".
     """
 
-    def __init__(self, point: str, evidence: str = "", result: str = ""):
+    def __init__(self, point: str, evidence: str = ""):
         super().__init__(point)
         self.point = point
         self.evidence = evidence
-        self.result = result
 
 
 class Harness(Protocol):
@@ -37,7 +53,7 @@ class Harness(Protocol):
         """True when the harness's command is on PATH. Runs nothing."""
         ...
 
-    def run(self, model: str, prompt: str) -> str:
+    def run(self, model: str, prompt: str) -> RunResult:
         """Start one headless run of `prompt` on `model`, spelled as this
         harness spells it, in the current directory, and wait for it.
 
@@ -45,11 +61,11 @@ class Harness(Protocol):
         allow and deny lists, naming what the station may run, and sees no
         tool those lists don't allow.
 
-        Returns the session's final message, or "" when the session crashed
-        or hit the harness's limit.
+        Returns the session's final message beside every distinct call it
+        asked for on neither of the harness's lists, as a RunResult. A
+        denied call never ends the run early and never raises.
 
-        Raises HarnessHalt when the CLI rejects `model`, or when the session
-        asked for a tool on neither of the harness's lists, naming the tool.
+        Raises HarnessHalt when the CLI rejects `model`.
         """
         ...
 

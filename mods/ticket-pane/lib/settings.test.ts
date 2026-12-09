@@ -7,6 +7,6 @@ test('every colour in the settings is six-digit hex', () => {
 })
 
 test('every symbol in the settings is one character', () => {
-  const { done, failed, idle, spinner, bar } = SETTINGS.symbols
-  expect([done, failed, idle, ...spinner, ...Object.values(bar).map(c => c.glyph)].filter(s => [...s].length !== 1)).toEqual([])
+  const { done, halted, idle, spinner, bar } = SETTINGS.symbols
+  expect([done, halted, idle, ...spinner, ...Object.values(bar).map(c => c.glyph)].filter(s => [...s].length !== 1)).toEqual([])
 })
