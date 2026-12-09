@@ -36,6 +36,18 @@ class StationGuidanceTests(unittest.TestCase):
         """The session guidance tells a station to halt with Point `tool denied` when no allowed tool can finish."""
         self.assertIn("tool denied", guidance())
 
+    def test_guidance_says_to_try_another_tool(self):
+        """The session guidance tells a station to reach the same end with another tool when a call is denied."""
+        self.assertIn("When a call is denied, reach the same end with another tool", guidance())
+
+    def test_the_prompt_says_to_try_another_allowed_tool(self):
+        """The station prompt tells a station to reach the same end with another allowed tool when a call is denied."""
+        w = World(self)
+        w.red_branch()
+        w.run()
+        for call in w.claude_calls():
+            self.assertIn("reach the same end with another allowed tool", call["prompt"])
+
     def test_the_prompt_no_longer_forbids_working_around_a_denied_call(self):
         """The station prompt no longer tells a station not to work around a denied call."""
         w = World(self)
