@@ -1402,6 +1402,72 @@ test('the header counts done stations out of the update', async ($, on) => {
   await ui.unmount()
 })
 
+/** The header bar's cell for the station at `index` in the update, by position among the bar glyphs. */
+async function cell(ui: any, index: number) {
+  const glyphs = new Set(Object.values(S.bar).map(c => c.glyph))
+  return (await ui.findAll({ type: 'Text' })).filter((t: any) => glyphs.has(t.text))[index]
+}
+
+test('the header shows the effort level', async ($, on) => {
+  const w = await opened($, on)
+  await deliver(w, update(1))
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: /^medium/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the header takes the first effort label when the ticket has two', async ($, on) => {
+  const { w, ready } = await open($, on, 8)
+  await ready()
+  await deliver(w, update(1))
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: /^major/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with no effort label the header shows no bar', async ($, on) => {
+  const { w, ready } = await open($, on, 7)
+  await ready()
+  await deliver(w, update(1))
+  const ui = await mount($, 'terminal')
+  await row(ui, 'architect-ticket')
+  expect(await cell(ui, 0)).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const [state, index, bar, colour] of [
+  ['done', 0, S.bar.done, C.done],
+  ['running', 1, S.bar.running, C.running],
+  ['not started', 2, S.bar.notStarted, undefined],
+] as const) {
+  test(`a ${state} station draws its bar cell from the settings`, async ($, on) => {
+    const w = await opened($, on)
+    await deliver(w, update(1))
+    const ui = await mount($, 'terminal')
+    const found = await cell(ui, index)
+    // A cell with no colour of its own draws dim.
+    expect([found?.text, colour ? found?.props.color : found?.props.dimColor]).toEqual([bar.glyph, colour ?? true])
+    await ui.unmount()
+  })
+}
+
+test('a halted station draws its bar cell from the settings', async ($, on) => {
+  const w = await opened($, on)
+  await deliver(w, update(1, 'halted'))
+  const ui = await mount($, 'terminal')
+  const found = await cell(ui, 1)
+  expect([found?.text, found?.props.color]).toEqual([S.bar.halted.glyph, C.halted])
+  await ui.unmount()
+})
+
+test('station names are padded so the state words line up', async ($, on) => {
+  const w = await opened($, on)
+  await deliver(w, update(1))
+  const ui = await mount($, 'terminal')
+  expect((await row(ui, 'pr-ticket')).text).toBe(`${S.idle} ${'pr-ticket'.padEnd('architect-ticket'.length)}  not started`)
+  await ui.unmount()
+})
+
 // Later updates replace the picture
 
 test('a later update replaces the stations the pane held', async ($, on) => {
@@ -1704,6 +1770,17 @@ test('the flip key shows the ticket view from the progress view', async ($, on) 
   const ui = await mount($, 'terminal')
   await ui.press({ key: 'Show ticket' })
   expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the pane opens a new ticket on its own view after a flip on the last one', async ($, on) => {
+  const w = await opened($, on)
+  await deliver(w, update(1))
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'Show ticket' })
+  w.branch = '6-small-fix'
+  await w.clock.advance(5000)
+  expect(await ui.find({ type: 'Text', text: rowOf('architect-ticket') })).toBeDefined()
   await ui.unmount()
 })
 
