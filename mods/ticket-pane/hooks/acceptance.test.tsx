@@ -187,7 +187,7 @@ async function row(ui: any, name: string) {
 }
 
 async function rows(ui: any): Promise<string[]> {
-  return (await ui.findAll({ type: 'Text', text: /^\S \S+-ticket / })).map((t: any) => t.text)
+  return (await ui.findAll({ type: 'Text', text: /^\S [a-z]+-[a-z]+ / })).map((t: any) => t.text)
 }
 
 // readUpdate
