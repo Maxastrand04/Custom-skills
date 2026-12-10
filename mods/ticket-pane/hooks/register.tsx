@@ -513,6 +513,8 @@ type Pane = {
   /** The mailbox file this session set, and the timer that reads it. */
   inbox?: string
   mailTimer?: { cancel: () => void }
+  /** The id of the latest session to open a mailbox. */
+  session?: string
   /** The orchestrator's background task id, while its run is watched. */
   taskId?: string
   /** The view the person flipped to; undefined follows whether the pane holds stations. */
@@ -726,14 +728,17 @@ async function writeDecision($: Engine, pane: Pane, id: number | undefined, deci
 
 /**
  * Sets this session's mailbox in the environment and starts reading it every second. Any file
- * already there is deleted. A failure, a refused `$.env.set` included, leaves the pane without
+ * already there is deleted. A mailbox another session left open is closed first, as its
+ * `session.end` would. A failure, a refused `$.env.set` included, leaves the pane without
  * updates and reading no file, and raises nothing.
  */
 async function openMailbox($: Engine, pane: Pane): Promise<void> {
   try {
     const env = (await $.process.hookEnv()) as Record<string, string | undefined>
     const dir = env.CLAUDE_PLUGIN_DATA ?? '/tmp/ticket-pane'
-    const path = `${dir}/inbox-${env.CLAUDE_CODE_SESSION_ID ?? 'session'}.json`
+    const session = env.CLAUDE_CODE_SESSION_ID ?? 'session'
+    const path = `${dir}/inbox-${session}.json`
+    await takeOverMailbox($, pane, session)
     pane.mailTimer?.cancel()
     pane.mailTimer = undefined
     const { deny } = await $.env.set('TICKET_PANE_INBOX', path)
@@ -744,6 +749,22 @@ async function openMailbox($: Engine, pane: Pane): Promise<void> {
   } catch {
     pane.inbox = undefined
   }
+}
+
+/**
+ * Makes `session` the one holding the mailbox, so only its `session.end` closes it. When another
+ * session held it, closes the mailbox that one left open.
+ */
+async function takeOverMailbox($: Engine, pane: Pane, session: string): Promise<void> {
+  const previous = pane.session
+  pane.session = session
+  if (previous === undefined || previous === session) return
+  await closeMailbox($, pane)
+}
+
+/** Whether `sessionId` is the session holding the mailbox, or no session holds one yet. */
+function holdsMailbox(pane: Pane, sessionId: string): boolean {
+  return pane.session === undefined || pane.session === sessionId
 }
 
 /** Deletes any file at the mailbox `path` and makes sure its folder exists for the orchestrator to write into. */
@@ -842,7 +863,10 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
  * the stations stay as they were. Either way it deletes the file, so the
  * stations in memory are the only copy. Closing the pane keeps them, and
  * reopening it, on any ticket, draws the latest. `session.end`, whatever its
- * reason, drops them and deletes the file.
+ * reason, drops them and deletes the file. A `session.start` under another
+ * session id does the same to the mailbox it takes over from. A
+ * `session.end` under any id but the latest session's leaves the mailbox and
+ * stations alone.
  *
  * The orchestrator's exit. A Bash call whose command runs
  * `orchestrator.py run` with `run_in_background` is watched once its result
@@ -939,7 +963,7 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    await closeMailbox($, pane)
+    if (holdsMailbox(pane, e.sessionId)) await closeMailbox($, pane)
     if (e.reason === 'clear' && pane.shown) {
       stop(pane)
       await $.ui.close({ id: PANE_ID }).catch(() => undefined)
