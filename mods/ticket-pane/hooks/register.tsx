@@ -853,7 +853,10 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
  * the stations stay as they were. Either way it deletes the file, so the
  * stations in memory are the only copy. Closing the pane keeps them, and
  * reopening it, on any ticket, draws the latest. `session.end`, whatever its
- * reason, drops them and deletes the file.
+ * reason, drops them and deletes the file. A `session.start` under another
+ * session id does the same to the mailbox it takes over from, and that older
+ * session's `session.end`, landing late, then leaves the new mailbox and
+ * stations alone.
  *
  * The orchestrator's exit. A Bash call whose command runs
  * `orchestrator.py run` with `run_in_background` is watched once its result
@@ -950,7 +953,6 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    // A replaced session's mailbox was closed when the new one took over.
     if (e.sessionId !== pane.replacedSession) await closeMailbox($, pane)
     if (e.reason === 'clear' && pane.shown) {
       stop(pane)
