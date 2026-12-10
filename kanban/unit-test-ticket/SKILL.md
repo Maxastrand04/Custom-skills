@@ -34,7 +34,7 @@ Halt unless all three hold, naming the one that failed:
 
 - **Refactored.** `git log main..HEAD` has a commit with the leg words `refactor`, a subject `<type>: #<N> refactor` of any type. With no such commit, the ticket PR has a comment whose first line is `## refactor-ticket note`, since a refactor that changed nothing commits nothing. With neither, say to run `/refactor-ticket` first.
 - **Not yet folded.** The diff adds exactly one acceptance file. If it adds none, the fold already ran, so say so and stop.
-- **Only stale tests red.** Every failing test is on the stale list. A failing test that isn't, or a `check: <name>` line from `ci.py failed`, is a code break: the code is wrong, and you never edit code. Halt, name each such test or check, and say `/refactor-ticket` left it red.
+- **Only stale tests red.** Every failing test is on the stale list. A failing test that isn't, or a `check: <name>` line from `ci.py failed`, is a code break: the code is wrong, and you never edit code. Halt, name each such test or check, and say `/refactor-ticket` left it red. On an orchestrated run, the halt block's Point is exactly `code break` and its Evidence is every such test, as the runner names it, and every `check: <name>` line, comma-separated on one line. Any other reason to halt here never uses that Point.
 
 The **module scope** is every non-test source file the diff changes, plus each one's module test file.
 

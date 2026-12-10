@@ -855,13 +855,15 @@ class Validation:
 
 
 def validate(station: str, issue: int, branch: str, before: str, result: str,
-             acceptance: str | None = None) -> Validation:
+             acceptance: str | None = None, bounce: bool = False) -> Validation:
     """Check what one station left behind, from git, GitHub and its result,
     and bring the branch up to date with its base once its own checks pass.
 
     `before` is the commit `origin/<branch>` pointed at when the station
     started. `result` is the session's final message, or "" when it crashed
     or spent its cap. `acceptance` is the command `run` got, or None.
+    `bounce` is True when `station` is refactor-ticket on a code-break
+    bounce, which then also requires a `code break` commit. See ADR-0034.
 
     The station's commits are the non-merge commits on the first-parent
     chain of `before..origin/<branch>`. A merge commit, and every commit a
@@ -882,7 +884,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
 
        - implement-ticket: requires `implement green`.
        - refactor-ticket: requires none, since a refactor that changes
-         nothing makes no commit.
+         nothing makes no commit. On a `bounce`, requires `code break`.
        - unit-test-ticket: requires `tidy and fold`.
        - execute-ticket: requires `red` and `green`.
        - review-diff: requires none.
@@ -901,8 +903,11 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
        acceptance)` returns. When they
        did add one, nothing is merged and neither acceptance nor CI runs.
 
-    Raises ValueError for a station not listed above.
+    Raises ValueError for a station not listed above, and for `bounce`
+    with any station but refactor-ticket.
     """
+    if bounce:
+        raise NotImplementedError
     _require_validated(station)
     failures = []
     block = session.parse_block(result)

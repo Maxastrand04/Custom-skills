@@ -11,8 +11,27 @@ _PROMPT_FILE = Path(__file__).parent.parent / "subagent-prompt.md"
 _BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Guess", "Options")
 
 
-def prompt(station, issue, branch, step, answers):
-    """The prompt from subagent-prompt.md, its placeholders filled."""
+def prompt(station, issue, branch, step, answers, broken=()):
+    """Build the prompt a headless station session starts with, from
+    subagent-prompt.md. The orchestrator calls it for every station run.
+
+    Args:
+        station: The station's skill name, such as "refactor-ticket".
+        issue: The ticket's issue number.
+        branch: The ticket branch.
+        step: The step a restart or retry continues from, or "" for a fresh start.
+        answers: Every answer the user gave this station, oldest first.
+        broken: The failing tests and `check: <name>` lines from a test-fold
+            code-break halt, in its order, for a bounced refactor-ticket.
+            Empty on every other run.
+
+    Returns:
+        The prompt text: the station's slash command, `Option: orchestrated`,
+        then the Resume block when `step` or `answers` is set, then the Code
+        break block when `broken` is set.
+    """
+    if broken:
+        raise NotImplementedError
     _, wrapper, resume = _PROMPT_FILE.read_text().split("\n---\n")
     for key, value in (("<station>", station), ("<N>", str(issue)), ("<branch>", branch),
                        ("<project root>", os.getcwd()), ("<commit tool>", str(COMMIT_TOOL)),
