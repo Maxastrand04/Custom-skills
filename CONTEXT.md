@@ -142,6 +142,10 @@ _Avoid_: card, story, work item
 The one draft pull request a **Ticket**'s branch carries from the moment a station creates the branch until `pr-ticket` rewrites its description and marks it ready. The **Ticket** holds the **Spec**; the Ticket PR holds what happened to the branch: progress, **Review notes**, findings, handoffs. They link both ways, through `Closes #<N>` in the PR and a `Ticket PR:` comment on the issue. A branch with no open Ticket PR gets one before any station works on it, and one whose PR merged takes no more work. Contract in `kanban/pr-ticket/ticket-pr.md`.
 _Avoid_: draft, work PR, tracking PR
 
+**Docs-only**:
+A change that touches only markdown, docstrings and comments, judged by the model from the diff. A docs-only change runs no tests, and `pr-ticket` marks its PR ready even when CI ran nothing. A repo's agent instructions can count some markdown as code with a `Markdown that counts as code:` line of globs. Contract in `kanban/pr-ticket/test-runs.md`.
+_Avoid_: docs change, non-code change
+
 **Spec amendment**:
 A note, posted on both the **Ticket** and its **Ticket PR** once the user approves it, that rewrites, removes, or adds **Spec** lines in one section. It shows a `### Spec amendment` title, a one-sentence `**Why**:`, and a fold labelled with the section and the change, like `Interface: rewritten`. The fold holds a diff with one block per changed line, each headed by the line's position, like `@@ Behaviour 4 @@`, with the old line as a `-` row and the new one as a `+` row. The Ticket body is never edited, so the current Spec is the original plus every amendment in the order posted. Notes in older looks, at other heading levels, still count, but no station posts them.
 _Avoid_: spec edit, change request, intentional drift

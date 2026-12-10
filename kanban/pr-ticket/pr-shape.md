@@ -34,12 +34,12 @@ Internal changes never count, however large. A renamed private function or a res
 
 ## Evidence
 
-<details><summary><count> tests pass</summary>
+<details><summary><passed> of <count> tests pass in CI</summary>
 
-**Before** `<red sha>`, these tests failed.
-**After** `<HEAD sha>`, they pass. <what else ran green, such as the whole suite, 214 tests>
+**Before** `<red sha>`, CI failed these.
+**After** `<HEAD sha>`, CI ran them. <the checks, such as 3 checks green>
 
-- <behaviour, in the ticket's words> `<test file>::<test name>`
+- <behaviour, in the ticket's words> `<test file>::<test name>` <passed or failed>
 
 </details>
 
@@ -70,7 +70,7 @@ Internal changes never count, however large. A renamed private function or a res
 
 Summary and Door show open, because a reviewer needs both before the diff. Door's call and Blast radius's word are bold code, as in **`Two-way`** or **`users`**, with the asterisks outside the backticks. Backticks outside the asterisks show the asterisks as text. Evidence, the Blast radius lines and the Untested behaviour lines sit in folds, which are `<details>` blocks GitHub shows closed with only the `<summary>` label visible. Leave a blank line after the `<summary>` line and before `</details>`, or GitHub won't render the markdown inside. A fold only hides lines. Write every line it holds as you would without it.
 
-An empty Blast radius or Untested behaviour section is the one line `none` with no fold. With no suite in the repo, Evidence's `none, no suite in repo` line shows open with no fold.
+An empty Blast radius or Untested behaviour section is the one line `none` with no fold. An Evidence `none, ...` line shows open with no fold.
 
 Skip preambles and keep prose short. Use the project's terms as `CONTEXT.md` defines them, when the file exists. A reviewer reads the body cold, so never coin a term the code or `CONTEXT.md` doesn't use.
 
@@ -168,20 +168,21 @@ function expandSkill(command: string): string {
 
 ## Evidence
 
-The tests are the evidence. Before is a commit where tests the branch added were run and failed. After is `HEAD`, where the same tests pass. Read the commits to find them, whatever workflow built the branch:
+The tests are the evidence, and CI is the only source of their results. The writer runs none.
 
-1. **List the branch's tests.** Every test `git diff <base>...HEAD` adds or changes.
-2. **Find the red commit.** Walk `git log <base>..HEAD --reverse` for the first commit where some of those tests exist but the code they call doesn't do what they assert yet, such as tests committed ahead of their implementation. When no commit fits, there is none.
-3. **Run them there.** Check the red commit out in a temporary worktree outside the repo, `git worktree add <tmp> <sha>`, run only those tests, then `git worktree remove <tmp>`. The tests that failed there and pass at `HEAD` turned green on this branch. Those are the evidence.
-4. **Find each one at `HEAD`.** Tests can move or be renamed after the red commit. Match them by name, or by a comment on the ticket PR that says where they went. Leave out a test you can't find at `HEAD`.
+1. **List the branch's tests.** Every test `git diff <base>...HEAD` adds or changes, by its file and name at `HEAD`.
+2. **Read each one at `HEAD`.** `ci.py tests HEAD <name>...` marks each `passed`, `failed` or `missing`. A `missing` test gets no Evidence line. It goes under Untested behaviour in Merge danger, ending `Not in the CI log.`
+3. **Find the red commit.** Walk `git log <base>..HEAD --reverse` for the first commit where some of those tests exist but the code they call doesn't do what they assert yet, such as tests committed ahead of their implementation. When no commit fits, there is none.
+4. **Read them there.** `ci.py tests <red sha> <name>...`. The Before line stays only when CI marks at least one listed test `failed` there. A test renamed or moved since then is matched under its old name.
 
 Then write Evidence by what you found:
 
-- **Tests that turned green.** Before and After as the template shows, with the whole suite's count on the After line.
-- **No red commit, or none of its tests failed, or they wouldn't run there.** Nothing was watched failing. Drop the Before line. After reads `**After** \`<HEAD sha>\`, these pass.` with the whole suite's count. List only the Behaviour lines a test asserts, and put every line checked by hand under Untested behaviour in Merge danger.
-- **No suite in the repo.** Evidence is the one line `none, no suite in repo`, and every Behaviour line goes under Untested behaviour.
+- **Tests CI reported.** One line per `passed` or `failed` test, as the template shows. `<count>` is the number of lines, `<passed>` how many passed.
+- **No Before.** With no red commit, no CI run on it, or no listed test failing there, drop the Before line.
+- **Nothing reported.** With no check runs at `HEAD`, or every test `missing`, Evidence is the one line `none, CI reported no test results`, with no fold.
+- **No tests on the branch.** Evidence is the one line `none, no tests added or changed`, with no fold.
 
-List one line per test: the behaviour in the ticket's words, then the test's file and name at `HEAD`. Never claim a test passed or failed without a run or a commit that says so.
+Each line is the behaviour in the ticket's words, then the test's file and name, then its CI status. Never claim a test passed or failed without a CI result that says so.
 
 ## Merge danger
 
@@ -205,16 +206,15 @@ Think past the diff to what reads its output, such as a config another repo read
 List every behaviour the diff adds or changes that no test asserts, one line each.
 
 - **Scope is the diff.** Only code the diff touches. Old gaps elsewhere aren't this PR's to flag.
-- **Use the coverage tool if the project has one.** Run it over the suite and list changed lines no test executed, each named as the behaviour it carries.
-- **Otherwise read.** For each changed path, such as a branch, an error case or a new return value, find a test that asserts it. Executing the line isn't enough. A test has to check the result.
+- **Read, don't run.** For each changed path, such as a branch, an error case or a new return value, find a test that asserts it. Executing the line isn't enough. A test has to check the result. No coverage tool runs.
 
-On a branch with no red commit, start with the ticket's Behaviour lines Evidence left out, one line each, ending `Checked by hand.` instead of `No test asserts it.` Otherwise the ticket's own Behaviour lines are already covered by the evidence tests, so what turns up here is usually an extra error path, a guard, or old behaviour the diff changed that never had a test.
+A ticket Behaviour line no test asserts gets a line here too, as does each test Evidence marked `missing`. Beyond those, what turns up is usually an extra error path, a guard, or old behaviour the diff changed that never had a test.
 
 ## For the reviewer
 
 Sort each item into one of three colour groups. When an item could go in two, pick the higher one, red over yellow over green.
 
-- **Red, bugs found.** The code is wrong, such as a test that failed on the untouched code and was deleted.
+- **Red, bugs found.** The code is wrong or unproven, such as a test CI failed, or a commit no CI ran on.
 - **Yellow, possible issues.** Something may be wrong and needs the reviewer's call, such as undefined behaviour, design worsened for testability, or a fix a record blocked.
 - **Green, notes.** Nothing to act on, such as an amendment note the user approved or a record the branch wrote.
 

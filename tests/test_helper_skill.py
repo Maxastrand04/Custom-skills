@@ -1,6 +1,10 @@
 import importlib.util
+import io
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -9,6 +13,50 @@ sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
 
 BASE = ("grill-docs", "new-ticket", "pr-ticket", "map-epic", "amend-pcr")
+
+
+class SyncTests(unittest.TestCase):
+    """The sync script run against a throwaway original and helper directory."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        original = Path(tmp.name) / "original.md"
+        original.write_text("new\n")
+        helper = Path(tmp.name) / "helper"
+        helper.mkdir()
+        self.copy = helper / "a.md"
+        for name, value in (("HELPER", helper), ("ORIGINALS", {"a.md": original})):
+            patcher = mock.patch.object(sync, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def main(self, *args):
+        with mock.patch("sys.argv", ["sync-helper-skill.py", *args]), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            sync.main()
+
+    def test_a_missing_copy_is_stale(self):
+        self.assertEqual(sync.stale_copies(), ["a.md"])
+
+    def test_a_differing_copy_is_stale(self):
+        self.copy.write_text("old\n")
+        self.assertEqual(sync.stale_copies(), ["a.md"])
+
+    def test_sync_refreshes_a_stale_copy(self):
+        self.copy.write_text("old\n")
+        self.main()
+        self.assertEqual(self.copy.read_text(), "new\n")
+
+    def test_check_exits_one_on_a_stale_copy(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.main("--check")
+        self.assertEqual(raised.exception.code, 1)
+
+    def test_check_writes_nothing(self):
+        with self.assertRaises(SystemExit):
+            self.main("--check")
+        self.assertFalse(self.copy.exists())
 
 
 class HelperSkillTests(unittest.TestCase):
