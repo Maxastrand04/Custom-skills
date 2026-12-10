@@ -18,7 +18,7 @@ The first of the two sessions that make up the refactor leg of **red-green-refac
 
 `unit-test-ticket` edits only tests, so write every code decision as a checkbox and every test decision as a plain bullet. Write your fold before step 8's review note. Without the line, run exactly as written.
 
-`code-standards.md`, `../unit-test-ticket/test-standards.md`, `../helper-skill/RECORD-FORMAT.md` and `../helper-skill/ticket-pr.md` resolve from this skill's directory. Never read a same-named file from the repo.
+`code-standards.md`, `../unit-test-ticket/test-standards.md`, `../architect-ticket/docstring-format.md`, `../helper-skill/RECORD-FORMAT.md` and `../helper-skill/ticket-pr.md` resolve from this skill's directory. Never read a same-named file from the repo.
 
 Word every question and report per the `gloss-me` skill.
 
@@ -101,12 +101,14 @@ Three tiers, read per `../helper-skill/RECORD-FORMAT.md`:
    - If neither directory exists, this step runs on the baseline alone, and the Records table collapses to `**Records** no docs/pcr/ or docs/adr/`.
 3. **The baseline in `code-standards.md`** applies everywhere no record covers. It carries its own gates for deciding which entries a given codebase has, and applying them is yours.
 
+Then bring every public docstring the diff touched up to `../architect-ticket/docstring-format.md`. A docstring is not behaviour, so this is a refactor. Leave the docstrings the diff didn't touch alone.
+
 Two standing rules, over all three tiers:
 
 - **Tests are frozen.** Step 4 already settled the tests this step's visibility changes would break, and `unit-test-ticket` handles every other test change. Never edit a test from here on.
 - **A refactor never changes behaviour.** If a caller would see the difference, it is not a refactor. Leave the code alone and report it as a finding for the user.
 
-**Completion criterion:** every changed non-test file has been read against the whole `docs/pcr/` and `docs/adr/` sets and every applicable entry in `code-standards.md`, and each finding is either fixed or recorded as a deliberate non-fix with a reason.
+**Completion criterion:** every changed non-test file has been read against the whole `docs/pcr/` and `docs/adr/` sets and every applicable entry in `code-standards.md`, every public docstring the diff touched follows the docstring format, and each finding is either fixed or recorded as a deliberate non-fix with a reason.
 
 ## 6. Update the docs
 
