@@ -62,8 +62,11 @@ ALLOWED_TOOLS = (
     "Bash(go test:*)", "Bash(cargo test:*)", "Bash(make test:*)",
     # Claude Code Mods.
     "Bash(claude plugin test:*)",
-    # pr-ticket's CI reader. Stations call it by absolute path, and rules don't expand ~.
-    f"Bash(python3 {os.path.expanduser(SKILLS_DIR)}/pr-ticket/ci.py:*)",
+    # The CI reader, in pr-ticket and its helper-skill copy. Rules don't expand ~, so
+    # each path is allowed both as stations write it with ~ and expanded.
+    *(f"Bash(python3 {skills}/{skill}/ci.py:*)"
+      for skills in (SKILLS_DIR, os.path.expanduser(SKILLS_DIR))
+      for skill in ("pr-ticket", "helper-skill")),
 )
 
 _SEARCH_TOOLS = ("Glob", "Grep")
