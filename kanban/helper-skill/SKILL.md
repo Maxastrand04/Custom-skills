@@ -18,5 +18,7 @@ Every other file is a copy of a base skill's file:
 | `ticket-pr.md` | `pr-ticket/ticket-pr.md` |
 | `RECORD-FORMAT.md` | `grill-docs/RECORD-FORMAT.md` |
 | `ticket-shapes.md` | `new-ticket/ticket-shapes.md` |
+| `ci.py` | `pr-ticket/ci.py` |
+| `test-runs.md` | `pr-ticket/test-runs.md` |
 
 Edit the original, never the copy. Then run `python3 scripts/sync-helper-skill.py`. A test fails while any copy differs from its original.
