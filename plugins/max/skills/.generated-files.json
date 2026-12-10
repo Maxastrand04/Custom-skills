@@ -1,6 +1,7 @@
 [
   "amend-pcr/SKILL.md",
   "architect-ticket/SKILL.md",
+  "architect-ticket/docstring-format.md",
   "brainstorming/SKILL.md",
   "brainstorming/agents/openai.yaml",
   "eli10/SKILL.md",

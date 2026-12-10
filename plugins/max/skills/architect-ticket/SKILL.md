@@ -9,7 +9,7 @@ You are the **red** leg of red-green-refactor, and you turn a ticket into a **re
 
 That commit is the whole handoff. `implement-ticket` takes it **green** and `refactor-ticket` refactors under that green. The implementer reads the issue and this diff and needs nothing else.
 
-**The user owns the contract; the implementer owns everything behind it.** You settle the names, parameters, return values, and documented behaviour of every entry point the change adds or alters.
+**The user owns the contract; the implementer owns everything behind it.** You settle the names, parameters, return values, and exceptions of every entry point the change adds or alters.
 
 **The tests are the acceptance criteria.** The ticket's Behaviour lines are the bar; you convert them into named test functions. Never write an AC list beside the tests it duplicates.
 
@@ -76,7 +76,7 @@ Settle the interface one entry point at a time, in the order the ticket's flow r
 - **Name**, in the naming style Exploration found.
 - **Parameters**, each with its type, whether it's required, and its default.
 - **Return value**, its type and what it means to the caller.
-- **Guarantees** in the docstring: errors raised and when, edge-case behaviour, invariants, side effects.
+- **A docstring** per `docstring-format.md`, which resolves from this skill's directory. Nothing beyond the format: no guarantees, invariants, or edge cases. The tests hold those.
 - **A body** that raises the language's not-implemented error, and nothing else.
 
 A parameter with no type, a return described only as "the result", or an error path nobody named is not done yet. Create a file only when the interface needs a new one, and prefer the module the surrounding interface already lives in. Write nothing behind the contract: no helpers, no control flow, no data structures.
@@ -111,7 +111,7 @@ Write every acceptance test into the acceptance file in one pass, without asking
 
 Every Behaviour line is covered by at least one test. Interface lines become stubs, never tests. A flow step that only sets up the next one, such as "the player clicks", is covered by the test of the step it leads to. Then sweep for what the ticket didn't say:
 
-- **Edge cases and failure modes** the contract names. Every error in a docstring earns a test.
+- **Every exception a docstring lists.** Each one earns its own test.
 - **Boundary values.** Empty, missing, zero, duplicate, and conflicting inputs.
 - **Behaviour this change must not break**, wherever it extends something that already ships.
 
@@ -137,7 +137,7 @@ Two ways this goes wrong, and both mean you are not done:
 
 What the test run can't reach is external: a credential, a running service, a created bucket or queue. Name those to the user in one line if the contract needs any.
 
-**Completion criterion:** every Behaviour line covered by a test, every error the contract names tested, and every test observed failing for the right reason. Not "should fail". Observed.
+**Completion criterion:** every Behaviour line covered by a test, every exception a docstring lists tested, and every test observed failing for the right reason. Not "should fail". Observed.
 
 ### 3. Records
 

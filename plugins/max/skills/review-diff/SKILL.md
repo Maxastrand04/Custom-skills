@@ -18,7 +18,7 @@ The review for a branch however it was built: by hand, in an ordinary session, o
 
 No station runs after you, so write every decision as a checkbox. Write your fold before step 8's review note. Without the line, run exactly as written.
 
-`review-note.md` resolves from this skill's directory, and so do `../refactor-ticket/code-standards.md`, `../unit-test-ticket/test-standards.md` and `../helper-skill/RECORD-FORMAT.md`. Never read a same-named file from the repo.
+`review-note.md` resolves from this skill's directory, and so do `../refactor-ticket/code-standards.md`, `../unit-test-ticket/test-standards.md`, `../architect-ticket/docstring-format.md` and `../helper-skill/RECORD-FORMAT.md`. Never read a same-named file from the repo.
 
 Word every question and report per the `gloss-me` skill.
 
@@ -76,6 +76,8 @@ Edit the code directly. Read every file in the review scope against three tiers,
    - If neither directory exists, this step runs on the baseline alone.
 3. **The baseline in `../refactor-ticket/code-standards.md`** applies everywhere no record covers. Apply its gates yourself.
 
+Then bring every public docstring the diff touched up to `../architect-ticket/docstring-format.md`. Leave the docstrings the diff didn't touch alone.
+
 **Run the suite after each fix.** On red, look at the failing test against `../unit-test-ticket/test-standards.md`:
 
 - **Structure-sensitive.** It knew how the code was built, so your fix was right and the test was wrong. Rewrite it through the public interface, run the suite again, and keep the row for Reconciled tests.
@@ -85,7 +87,7 @@ With no suite, make each fix anyway and list it in the note for the user to chec
 
 When every finding is fixed or recorded, commit the fixes, the adapted tests and any record together as `refactor: #<N> smells and records`. An amended ADR adds `Amends ADR-NNNN: <why, one line>` to the body. A found ADR adds `Comment in <file> moved to ADR-NNNN`. No fixes means no commit.
 
-**Completion criterion:** every file in the review scope read against the whole `docs/pcr/` and `docs/adr/` sets and every applicable baseline entry, each finding fixed or in Found, not fixed, the suite green or recorded as none, at most one commit.
+**Completion criterion:** every file in the review scope read against the whole `docs/pcr/` and `docs/adr/` sets and every applicable baseline entry, every public docstring the diff touched in the docstring format, each finding fixed or in Found, not fixed, the suite green or recorded as none, at most one commit.
 
 ## 6. Fix unintentional drift
 
