@@ -59,4 +59,4 @@ Test-fold halted on a code break. Follow the skill's Code break step with these 
 - <broken>
 ```
 
-It repeats the `- ` line once per failing test or `check: <name>` line, in test-fold's order.
+The `- ` line holds test-fold's Evidence line as it wrote it, unsplit, since a test name can hold a comma.

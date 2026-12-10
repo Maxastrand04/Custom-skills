@@ -139,8 +139,10 @@ def _is_not_minor_halt(level, station, block):
 
 
 def _broken_tests(block):
-    """The failing tests and checks a code-break halt names in its Evidence."""
-    return tuple(t.strip() for t in block["Evidence"].split(", ") if t.strip() not in ("", "none"))
+    """A code-break halt's Evidence as one item, or () when it names nothing.
+    Never split, since a test name can hold a comma."""
+    evidence = block["Evidence"].strip()
+    return (evidence,) if evidence not in ("", "none") else ()
 
 
 def _bounce_spent(issue, branch):

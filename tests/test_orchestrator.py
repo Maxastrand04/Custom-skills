@@ -1292,6 +1292,13 @@ class BounceRouteTests(unittest.TestCase):
         prompt = nth(self.w, "refactor-ticket", 1)["prompt"]
         self.assertEqual([b for b in BROKEN if b not in prompt], [])
 
+    def test_a_test_name_with_a_comma_stays_whole(self):
+        """A failing test whose name holds a comma reaches the bounce prompt on one line, uncut."""
+        w = code_break_world(self, fold=(dict(CODE_BREAK, evidence="widgets > adds 1, 2"),))
+        w.run()
+        lines = nth(w, "refactor-ticket", 1)["prompt"].splitlines()
+        self.assertIn("widgets > adds 1, 2", [line.strip(" -`") for line in lines])
+
     def test_test_fold_reruns_from_the_top(self):
         """unit-test-ticket's rerun after a bounce starts with no Resume block."""
         prompt = nth(self.w, "unit-test-ticket", 1)["prompt"]
