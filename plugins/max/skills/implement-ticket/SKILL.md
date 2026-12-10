@@ -98,19 +98,16 @@ A fold is a `<details>` block GitHub shows closed, with only its `<summary>` lab
 
 Bookkeeping, once the acceptance file is green. It runs no tests. In order:
 
-1. **Commit** on the branch, as a separate commit from the architect's.
+1. **Commit and push** on the branch, as a separate commit from the architect's. Stage the files, then run the commit tool, resolved from this skill's directory:
 
    ```
-   <type>: #<N> implement green
-
-   Green.
-   Issue: #<N>
+   python3 ../helper-skill/commit.py implement-ticket "implement green" "Green.
+   Issue: #<N>"
    ```
 
-   `<type>` is the ticket title's type, `feat` or `fix`.
+   The tool writes the subject, `<type>: #<N> implement green`, and pushes. `<type>` is the ticket title's type, `feat` or `fix`. Add `--kind test` or `--kind docs` when the staged change is only tests or only docs. Never run `git commit` or `git push` here. A non-zero exit is a halt.
 
-2. **Push** with `git push`.
-3. **Comment on the ticket PR** with `gh pr comment <PR> --body-file <file>`, the file written outside the repo. The first line matches the architect's red comment. Don't close the issue.
+2. **Comment on the ticket PR** with `gh pr comment <PR> --body-file <file>`, the file written outside the repo. The first line matches the architect's red comment. Don't close the issue.
 
    ```md
    Green at <short hash>, <count> acceptance tests passing in <acceptance file>
