@@ -63,6 +63,30 @@ Exit codes:
     2  bad arguments, no <name>, or <commit> doesn't resolve
     3  the commit has no check runs, as for `checks`. Prints nothing.
     4  a `gh` call failed, as for `checks`
+
+    ci.py failed <commit> [--poll SECONDS]
+
+Waits as `checks` does, then reads the job logs as `tests` does and prints
+every test some log line reports failing or erroring, one per line, sorted,
+each once. Call it to learn which tests a commit broke without naming them
+first. Each line is the test as its runner names it:
+
+    unittest -v     `tests.test_auth.AuthTests.test_login`
+    pytest -v       `tests/test_auth.py::test_login`
+    go test -v      `TestLogin`
+    Jest, Vitest    `logs in`
+
+After the tests, it prints `check: <name>` for each failing check whose own log
+reports no failed test, such as a lint job, or that has no log to read, sorted.
+A failing check that reports a failed test adds only its tests.
+
+Exit codes:
+
+    0  no test and no check failed. Prints nothing.
+    1  at least one test or check failed, and every one is printed
+    2  bad arguments, or <commit> doesn't resolve
+    3  the commit has no check runs, as for `checks`. Prints nothing.
+    4  a `gh` call failed, as for `checks`
 """
 
 import argparse
@@ -76,6 +100,9 @@ REPO = "repos/{owner}/{repo}"  # `gh api` fills these in from the current repo.
 SKIPPED = ("skipped", "neutral")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TIMESTAMP = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+XDIST_PREFIX = r"(?:\[gw\d+\]\s+\[\s*\d+%\]\s+)?"  # Worker and progress before a pytest-xdist result.
+JS_SUITE_PATH = r"(?:.* > )?"  # Vitest's `<suite> > ` before a test's title.
+JS_TIMING = r"(?:\s+\(?\d+(?:\.\d+)?\s*m?s\)?)?"  # Jest's `(5 ms)` or Vitest's `3ms` after a title.
 
 
 class _GhError(Exception):
@@ -159,9 +186,9 @@ def _result_patterns(name):
         rf"^(FAIL|ERROR): {unittest_id}$",
         rf"^{pytest_id}\s+(PASSED|FAILED|ERROR)\b",
         # pytest-xdist and the short summary put the result first.
-        rf"^(?:\[gw\d+\]\s+\[\s*\d+%\]\s+)?(PASSED|FAILED|ERROR)\s+{pytest_id}(?:\s|$)",
+        rf"^{XDIST_PREFIX}(PASSED|FAILED|ERROR)\s+{pytest_id}(?:\s|$)",
         rf"^\s*--- (PASS|FAIL): {test}(?:\s|$)",
-        rf"^\s*([✓✔✕×])\s+(?:.* > )?{test}(?:\s+\(?\d+(?:\.\d+)?\s*m?s\)?)?$",
+        rf"^\s*([✓✔✕×])\s+{JS_SUITE_PATH}{test}{JS_TIMING}$",
     )]
 
 
@@ -187,6 +214,52 @@ def _status_of(name, logs):
     return "passed" if results else "missing"
 
 
+UNITTEST_TEST = r"(\w+) \(([\w.]+)\)(?: (?:\[.*\]|\(.*\)))*"  # Method, dotted id, any subtest.
+PYTEST_TEST = r"([^\s\[]+::[^\s\[]+)(?:\[.*\])?"  # Node id, any parameters.
+FAILED_LINES = [re.compile(pattern) for pattern in (
+    rf"^{PYTEST_TEST}\s+(?:FAILED|ERROR)\b",
+    rf"^{XDIST_PREFIX}(?:FAILED|ERROR)\s+{PYTEST_TEST}(?:\s|$)",
+    r"^\s*--- FAIL: ([^\s/]+)",  # A Go subtest counts as its test.
+    rf"^\s*[✕×]\s+{JS_SUITE_PATH}(.+?){JS_TIMING}$",
+)]
+
+
+def _unittest_failure(line, following):
+    """unittest -v's failure match for `line`, whose documented test's result sits on `following`."""
+    return (re.match(rf"^\s*{UNITTEST_TEST} \.\.\. (?:FAIL|ERROR)$", line)
+            or re.match(rf"^(?:FAIL|ERROR): {UNITTEST_TEST}$", line)
+            or (re.search(r" \.\.\. (?:FAIL|ERROR)$", following)
+                and re.match(rf"^\s*{UNITTEST_TEST}$", line)))
+
+
+def _unittest_name(failure):
+    """The dotted id in `failure`, adding the method unittest before Python 3.11 leaves out."""
+    method, dotted = failure.group(1, 2)
+    return dotted if dotted.endswith(f".{method}") else f"{dotted}.{method}"
+
+
+def _failed_tests(lines):
+    """Every test `lines` reports failing or erroring, as its runner names it."""
+    for line, following in zip(lines, [*lines[1:], ""]):
+        failure = _unittest_failure(line, following)
+        if failure:
+            yield _unittest_name(failure)
+        for match in (pattern.match(line) for pattern in FAILED_LINES):
+            if match:
+                yield match.group(1)
+
+
+def _failures(runs):
+    """Every failed test in the runs' logs, sorted, then `check: <name>` for each failing run naming none."""
+    tests, checks = set(), set()
+    for run in runs:
+        named = set(_failed_tests(_log_lines(run))) if _has_job_log(run) else set()
+        tests |= named
+        if _result_of(run) == "fail" and not named:
+            checks.add(run["name"])
+    return [*sorted(tests), *(f"check: {name}" for name in sorted(checks))]
+
+
 def _seconds(text):
     value = float(text)
     if value < 0:
@@ -202,7 +275,8 @@ def _parse_args(argv):
     checks = commands.add_parser("checks", parents=[common], help="Result of each check run")
     tests = commands.add_parser("tests", parents=[common], help="Result of each named test")
     tests.add_argument("names", nargs="+", metavar="name")
-    for command in (checks, tests):
+    failed = commands.add_parser("failed", parents=[common], help="Every test the logs report failing")
+    for command in (checks, tests, failed):
         command.add_argument("--poll", type=_seconds, default=30, metavar="SECONDS")
     return parser.parse_args(argv)
 
@@ -227,6 +301,11 @@ def main(argv=None):
             for run in sorted(runs, key=lambda run: run["name"]):
                 print(_result_of(run), run["name"])
             return 1 if any(_result_of(run) == "fail" for run in runs) else 0
+        if args.command == "failed":
+            failures = _failures(runs)
+            for failure in failures:
+                print(failure)
+            return 1 if failures else 0
         logs = [_log_lines(run) for run in runs if _has_job_log(run)]
         for name in args.names:
             print(_status_of(name, logs), name)
