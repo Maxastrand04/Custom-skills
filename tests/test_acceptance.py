@@ -177,10 +177,11 @@ class BranchMarkerTests(unittest.TestCase):
 
 class OtherFoldHaltTests(unittest.TestCase):
     def test_another_point_goes_to_the_user(self):
-        """A test-fold halt with any other Point ends the run with no bounce."""
+        """A test-fold halt with any other Point ends the run as test-fold's halt, with no bounce."""
         w = bounce_world(self, fold=(dict(CODE_BREAK, point="the acceptance file is missing"),))
-        w.run()
-        self.assertEqual(len(calls(w, "refactor-ticket")), 1)
+        outcome = w.run()
+        self.assertEqual((len(calls(w, "refactor-ticket")), outcome.status, outcome.station),
+                         (1, "halt", "unit-test-ticket"))
 
 
 class PromptTests(unittest.TestCase):
