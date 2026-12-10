@@ -79,11 +79,11 @@ What `architect-ticket` leaves behind and the only handoff between it and `imple
 _Avoid_: plan, spec branch, scaffold, skeleton
 
 **Public interface**:
-The names, parameters, return values, and raised exceptions of every entry point a change adds or alters, each with what it means to the caller. A change is an interface change only when the caller's code would have to change with it: a name, a parameter, what the return value is, or which exceptions are raised. A behaviour change that keeps the entry point's reason and those four is not one, even when it rewords the docstring. The docstring summarises the interface for a caller and binds nothing; the **Acceptance tests** hold the behaviour. Settled with the user in `architect-ticket`'s grill, written into the source files as stubs, and frozen from that point: `implement-ticket` may not rename, reorder, add, or drop one. Everything behind it, meaning helpers, control flow, data structures, and private modules, is the implementer's call and needs no approval.
+The names, parameters, return values, and raised exceptions of every entry point a change adds or alters, each with what it means to the caller. A change is an interface change only when the caller's code would have to change with it: a name, a parameter, what the return value is, or which exceptions are raised. A behaviour change that keeps the entry point's reason and those four is not one, even when it rewords the docstring. The docstring follows the **Docstring format**, summarises the interface for a caller and binds nothing; the **Acceptance tests** hold the behaviour. Settled with the user in `architect-ticket`'s grill, written into the source files as stubs, and frozen from that point: `implement-ticket` may not rename, reorder, add, or drop one. Everything behind it, meaning helpers, control flow, data structures, and private modules, is the implementer's call and needs no approval.
 _Avoid_: API, contract surface, signature list
 
 **Acceptance test**:
-A test written by `architect-ticket` against the **Public interface** stubs, before any implementation exists. **The acceptance tests are the acceptance criteria**; there is no separate list, and each test's name and docstring is the one place its criterion is written. Derived from the **Spec**'s Behaviour lines plus the edge cases and failure modes the contract names. Frozen for `implement-ticket`, and checked against the **Ticket** by `refactor-ticket`'s true-to-spec pass.
+A test written by `architect-ticket` against the **Public interface** stubs, before any implementation exists. **The acceptance tests are the acceptance criteria**; there is no separate list, and each test's name and docstring is the one place its criterion is written. Derived from the **Spec**'s Behaviour lines plus every exception a stub's docstring lists. Frozen for `implement-ticket`, and checked against the **Ticket** by `refactor-ticket`'s true-to-spec pass.
 _Avoid_: AC, criterion, verification test, spec test
 
 **ADR**:
@@ -101,6 +101,10 @@ _Avoid_: standard, style guide, project rule, config
 **Review note**:
 The comment a reviewing station leaves on the **Ticket PR** when it finishes: `review-diff`'s on the minor route, `refactor-ticket`'s on the medium and major routes. Each opens with a heading naming its station, such as `## review-diff note`, which is how `pr-ticket` finds it and says in the PR body that a review covers the branch. What either found but didn't fix becomes a reviewer item. Later `test:`, `docs:` or `chore:` commits leave the note current; any other commit makes it stale. review-diff's shape is in `kanban/review-diff/review-note.md`.
 _Avoid_: review summary, review comment, QA report
+
+**Docstring format**:
+The shared contract for public docstrings, `kanban/architect-ticket/docstring-format.md`. A why-paragraph of at most 50 words, then each parameter, the return value, and each exception, all written for the caller. Class docstrings carry the why-paragraph only. A docstring promises nothing. The signature and the **Acceptance tests** hold the behaviour, so `implement-ticket` owes those and no line of prose. `architect-ticket` writes every stub's docstring in it, and `refactor-ticket`, `execute-ticket` and `review-diff` bring every public docstring their diff touched up to it.
+_Avoid_: docstring contract, guarantees block
 
 **Record format**:
 The shared contract for both record kinds, `kanban/grill-docs/RECORD-FORMAT.md`. Holds the template, the tests for what earns an **ADR** and what earns a **PCR**, the one-decision-per-file rule, and who may write or change each. Every Skill that touches `docs/adr/` or `docs/pcr/` reads it at runtime rather than restating it.
