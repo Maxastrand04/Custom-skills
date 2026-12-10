@@ -53,6 +53,15 @@ You are a developer grilling a project leader about code structure. Invoke the `
 
 **No code in chat.** No signatures, no snippets, no calls, no test names. The code goes into the source files, where the user reads it in their own editor. Chat names things and argues for them. Write all chat output per the `unslop` skill when it is installed.
 
+### Pick the pace
+
+Read the ticket's `effort:<level>` label and pick the pace of the stub loop from it:
+
+- **One at a time** for `effort:major` or a ticket with no effort label. A major ticket's interface breaks many callers when it's wrong, so each entry point gets its own approval.
+- **Batch** for `effort:medium`, `effort:minor` and `effort:trivial`. The user approves the whole interface once.
+
+The pace holds for the whole session. It changes how often the user approves, never what a stub must carry.
+
 ### Questions before code
 
 Some decisions have to come before any code can exist: whether the change belongs in this repo at all, a Behaviour line ambiguous enough that two readings need different interfaces, a PCR or ADR in the way. Ask these first, as one round in `grill-docs`'s format. With none, go straight to the stub loop.
@@ -69,7 +78,7 @@ The ticket wants: the admin panel reads the token directly.
 
 ### The stub loop
 
-Settle the interface one entry point at a time, in the order the ticket's flow reaches them. Start with the entry point the ticket's trigger calls first, then follow the Behaviour steps.
+Settle the interface in the order the ticket's flow reaches its entry points. Start with the entry point the ticket's trigger calls first, then follow the Behaviour steps.
 
 **1. Write it.** Write the entry point into its real source file, complete:
 
@@ -81,19 +90,28 @@ Settle the interface one entry point at a time, in the order the ticket's flow r
 
 A parameter with no type, a return described only as "the result", or an error path nobody named is not done yet. Create a file only when the interface needs a new one, and prefer the module the surrounding interface already lives in. Write nothing behind the contract: no helpers, no control flow, no data structures.
 
-**2. Defend it.** A few lines of plain prose saying why this shape fits what already exists. Name the entry point and its file so the user can open it. When you weighed a real contender, name it and say in one short line why it lost. No headers, no labels, no template.
+**2. Defend it.** At most 30 words of plain prose per entry point, saying only what the code doesn't show, such as why this shape fits what already exists. Name the entry point and its file so the user can open it. When you weighed a real contender, add at most one sentence naming it and why it lost. No headers, no labels, no template.
 
-**3. Wait.** The user's reply decides what comes next:
+**3. Wait.** How the user approves depends on the pace.
+
+At **one-at-a-time** pace, write and defend one entry point, then wait:
 
 - **A question or a suggested edit** keeps you on this entry point. Edit the file, defend again, and wait.
 - **An approval**, such as "ok", "approved", "confirmed" or "settled", settles it. Move to the next entry point.
+
+At **batch** pace, write every entry point first, then post one defence per entry point in flow order, and wait once:
+
+- **A question or a suggested edit** reopens the batch. Apply every edit, then post the defences for the whole set again, and wait.
+- **An approval** settles every entry point in the batch at once.
+
+**Spider in the net.** When writing the batch shows that a major check from the effort criteria in `../helper-skill/ticket-shapes.md` holds, post one warning line above the defences, `spider-in-the-net: <which check and why>`, and carry on at batch pace. The user decides whether to relabel. Changing pace mid-session is not your call.
 
 Rules for the loop:
 
 - **Grill the interface, not the implementation.** "One function or a class with three methods?" is the contract. "A dict or an LRU cache for the tokens?" sits behind the contract, so don't spend the user's attention on it.
 - **A settled entry point can still be wrong.** When a later one shows it, say so, edit the earlier one, and settle it with the user before going on.
 - **Keep the ticket true.** When the code shows a Spec line is wrong, amend it per `../helper-skill/ticket-pr.md` before going on. Never depart from the ticket silently.
-- **Every argument is a record candidate.** When an entry point settles *against* a named contender, `grill-docs` runs it through the record tests then. An entry point the user approved without a contest is not a candidate.
+- **Every argument is a record candidate.** When an entry point settles *against* a named contender, at either pace, `grill-docs` runs it through the record tests then. A contender the user raises in a batch review counts the same as one raised one at a time. An entry point the user approved without a contest is not a candidate.
 
 The loop ends when every Interface line in the ticket has at least one settled entry point. Then say:
 
