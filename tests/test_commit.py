@@ -43,6 +43,12 @@ class CommitTests(CommitToolCase):
         tool.commit("refactor-ticket", "refactor", "Tidied the widget module.")
         self.assertEqual(self.origin_subject(), f"refactor: #{N} refactor")
 
+    def test_a_code_break_commit_is_typed_fix(self):
+        """refactor-ticket's `code break` leg commits as `fix`."""
+        self.stage()
+        tool.commit("refactor-ticket", "code break", "Fixed the widget count.")
+        self.assertEqual(self.origin_subject(), f"fix: #{N} code break")
+
     def test_a_ticket_leg_takes_feat_from_a_feat_ticket(self):
         """A leg whose type follows the ticket is `feat` on a `feat:` ticket."""
         self.stage()

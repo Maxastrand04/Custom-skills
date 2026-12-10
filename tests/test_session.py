@@ -11,9 +11,30 @@ from lib import session  # noqa: E402
 from commit import LEGS  # noqa: E402
 
 
+BROKEN = ("tests/test_widgets.py::test_count", "check: lint")
+
+
 class PromptTests(unittest.TestCase):
-    def prompt(self, station):
-        return session.prompt(station, 7, "7-add-widgets", "", [])
+    def prompt(self, station, step="", answers=(), broken=()):
+        return session.prompt(station, 7, "7-add-widgets", step, answers, broken)
+
+    def test_names_every_broken_test(self):
+        """A prompt with broken tests names each one."""
+        prompt = self.prompt("refactor-ticket", broken=BROKEN)
+        self.assertEqual([b for b in BROKEN if b not in prompt], [])
+
+    def test_opens_a_code_break_block(self):
+        """A prompt with broken tests carries a Code break block."""
+        self.assertIn("## Code break", self.prompt("refactor-ticket", broken=BROKEN))
+
+    def test_a_prompt_without_broken_tests_has_no_code_break_block(self):
+        """A prompt with no broken tests carries no Code break block."""
+        self.assertNotIn("## Code break", self.prompt("refactor-ticket"))
+
+    def test_puts_the_block_after_a_resume_block(self):
+        """The Code break block comes after the Resume block."""
+        prompt = self.prompt("refactor-ticket", step="Code break", answers=("keep it",), broken=BROKEN)
+        self.assertLess(prompt.index("## Resume"), prompt.index("## Code break"))
 
     def test_the_prompt_names_the_commit_tool(self):
         """Every station's prompt names the commit tool."""
