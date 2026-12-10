@@ -1,6 +1,6 @@
 ---
 name: pr-ticket
-description: Pushes a finished branch, rewrites its PR into a body a reviewer can read cold, written from the diff and commits, and marks it ready unless the reviewer has items to tackle first. Use whenever a branch is ready for review, or you are about to open or finish a PR for one. Runs in a fresh subagent.
+description: Takes a finished, pushed branch, rewrites its PR into a body a reviewer can read cold, written from the diff and commits, and marks it ready unless the reviewer has items to tackle first. Use whenever a branch is ready for review, or you are about to open or finish a PR for one. Runs in a fresh subagent.
 context: fork
 agent: general-purpose
 model: sonnet
@@ -10,13 +10,13 @@ model: sonnet
 
 You run in a fresh context. Whoever started you may know things about this branch, but you don't, and that is on purpose. Everything you write comes from the issue, the PR comments, the commits and the diff. Any arguments you were given name the issue number, the branch or the base.
 
-The branch is finished and committed. You push it, rewrite its **ticket PR** from scratch, and mark it ready for review when nothing in it needs tackling first. The body is for a reviewer who never read the ticket or the commits. They should see what changed, why the tests prove it, and what a bad merge would break, before they open the diff.
+The branch is finished, committed and pushed. You never run `git push`. You rewrite its **ticket PR** from scratch, and mark it ready for review when nothing in it needs tackling first. The body is for a reviewer who never read the ticket or the commits. They should see what changed, why the tests prove it, and what a bad merge would break, before they open the diff.
 
 **You never edit code or tests.** A problem you find goes in `For the reviewer`, not into a commit.
 
 `pr-shape.md` and `ticket-pr.md` sit beside this `SKILL.md`. Read both from this skill's directory, never from the repo. You never amend the Spec, so from `ticket-pr.md` you only need Open or reuse it, Where notes go and Current Spec.
 
-**You never stop to ask.** Where a step or `ticket-pr.md` would ask the user something, take the way forward the step names, write the PR anyway, and put the open question in `For the reviewer` as a yellow item. The reviewer tackles it on GitHub. The only halts are Committed and Green in step 1, and a PR that already merged per `ticket-pr.md`.
+**You never stop to ask.** Where a step or `ticket-pr.md` would ask the user something, take the way forward the step names, write the PR anyway, and put the open question in `For the reviewer` as a yellow item. The reviewer tackles it on GitHub. The only halts are Pushed, Committed and Green in step 1, and a PR that already merged per `ticket-pr.md`.
 
 ## 1. Pin the work and check the handoff
 
@@ -24,7 +24,9 @@ Take the issue number from the arguments, or else from the branch name, which ca
 
 The base is `main` unless the arguments name another.
 
-Open or reuse the ticket PR per `ticket-pr.md`, and note whether it is a draft and keep its current body with `gh pr view <PR> --json isDraft,body`. A red or yellow item ticked there, `- [x] <item>`, stays ticked in step 3 if it comes back with the same text. When only a closed PR exists, leave it closed. Open a new draft and add a yellow item linking the closed one.
+Before anything else on the branch, check **Pushed**. Run `git fetch origin`, then `git rev-list --count origin/<branch>..HEAD`. Anything but `0`, a missing `origin/<branch>` included, is a halt: say which commits `origin` lacks and push nothing.
+
+Open or reuse the ticket PR per `ticket-pr.md`, skipping its `git push` since `origin` already has every commit, and note whether it is a draft and keep its current body with `gh pr view <PR> --json isDraft,body`. A red or yellow item ticked there, `- [x] <item>`, stays ticked in step 3 if it comes back with the same text. When only a closed PR exists, leave it closed. Open a new draft and add a yellow item linking the closed one.
 
 **No ticket.** Write the PR from the diff and the commits alone. The Summary and every behaviour come from the code, in its own words, and the title follows `pr-shape.md` with a type and short title taken from what the diff does. Leave out the `Closes #<N>` line, and skip every `ticket-pr.md` step that needs the issue number. Add a yellow item: `No ticket linked, so nothing checked this branch against a spec.`
 
@@ -76,12 +78,11 @@ Every body says where the review stands, in `For the reviewer`:
 
 **Don't wait for approval.** Once the body is written, go straight to step 4. The user reads the body on the PR, and the PR is the review.
 
-## 4. Push, rewrite and mark ready
+## 4. Rewrite and mark ready
 
 Replace the ticket PR's title and description:
 
 ```
-git push -u origin <branch>
 gh pr edit <PR> --title "<PR title>" --body-file <file>
 ```
 

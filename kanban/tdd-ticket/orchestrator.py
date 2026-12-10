@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from lib import github, harness, pane, session
+from commit import LEGS  # on the path once `lib` is imported
 from lib.harness import HarnessHalt
 from lib.settings import SETTINGS_PATH, SettingsError, load
 
@@ -54,31 +55,22 @@ _NAME_WIDTH = 10
 MERGE_CHECKS_TIMEOUT_SECONDS = 60
 MERGE_CHECKS_POLL_SECONDS = 10
 
-# Per station: (leg words it must write, leg words it may write).
-_STATION_LEGS = {
-    "implement-ticket": ({"implement green"}, {"implement green"}),
-    "refactor-ticket": ({"refactor"}, {"refactor", "regression", "spec gap", "module halt"}),
-    "unit-test-ticket": ({"tidy and fold"}, {"tidy and fold"}),
-    "execute-ticket": ({"red", "green"}, {"start", "red", "green", "refactor"}),
-    "review-diff": (set(), {"work before review", "smells and records", "spec drift"}),
+# The leg words each validated station must write. It may write any on its list.
+_REQUIRED_LEGS = {
+    "implement-ticket": {"implement green"},
+    "refactor-ticket": set(),
+    "unit-test-ticket": {"tidy and fold"},
+    "execute-ticket": {"red", "green"},
+    "review-diff": set(),
 }
 _RECORD_WRITERS = {"refactor-ticket", "review-diff", "execute-ticket"}
 _ACCEPTANCE_STATIONS = {"implement-ticket", "refactor-ticket"}
+# Leg words `gate` reports under a shorter phrase.
+_LEG_PHRASES = {"architect red": "red", "implement green": "green"}
 # Leg words on a branch's newest commit, to the phrase and station `gate` reports.
-_LEG_LABELS = {
-    "architect red": ("red", "architect-ticket"),
-    "implement green": ("green", "implement-ticket"),
-    "refactor": ("refactor", "refactor-ticket"),
-    "regression": ("regression", "refactor-ticket"),
-    "spec gap": ("spec gap", "refactor-ticket"),
-    "module halt": ("module halt", "refactor-ticket"),
-    "tidy and fold": ("tidy and fold", "unit-test-ticket"),
-    "red": ("red", "execute-ticket"),
-    "green": ("green", "execute-ticket"),
-    "work before review": ("work before review", "review-diff"),
-    "smells and records": ("smells and records", "review-diff"),
-    "spec drift": ("spec drift", "review-diff"),
-}
+# Reversed, so a leg two stations share goes to the one listed first.
+_LEG_LABELS = {leg: (_LEG_PHRASES.get(leg, leg), station)
+               for station, legs in reversed(LEGS.items()) for leg in legs}
 
 
 def _ticket_number(ticket):
@@ -875,14 +867,14 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
        has the subject `<type>: #<issue> <leg words>` with leg words the
        station may write, and the station's required commits are among them:
 
+       A station may write the leg words `LEGS` lists for it.
+
        - implement-ticket: requires `implement green`.
-       - refactor-ticket: requires `refactor`; may also write `regression`,
-         `spec gap` and `module halt`.
+       - refactor-ticket: requires none, since a refactor that changes
+         nothing makes no commit.
        - unit-test-ticket: requires `tidy and fold`.
-       - execute-ticket: requires `red` and `green`; may also write `start`,
-         when it opened the branch, and `refactor`.
-       - review-diff: requires none; may write `work before review`,
-         `smells and records` and `spec drift`.
+       - execute-ticket: requires `red` and `green`.
+       - review-diff: requires none.
 
        A commit on the local branch but not on `origin` fails this check.
     3. **Records.** No station commit changed a file under `docs/adr/` or
@@ -900,7 +892,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
 
     Raises ValueError for a station not listed above.
     """
-    if station not in _STATION_LEGS:
+    if station not in _REQUIRED_LEGS:
         raise ValueError(f"no validation for station {station!r}")
     failures = []
     block = session.parse_block(result)
@@ -916,7 +908,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
     proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
         failures.append(f"git fetch failed: {github.first_line(proc.stderr)}")
-    required, allowed = _STATION_LEGS[station]
+    required, allowed = _REQUIRED_LEGS[station], LEGS[station]
     commits = f"{before}..origin/{branch}"
     subjects = github.git("log", "--reverse", "--first-parent", "--no-merges", "--format=%s",
                           commits).stdout.splitlines()
@@ -1010,7 +1002,7 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
 
     Raises ValueError for a station `validate` has no checks for.
     """
-    if station not in _STATION_LEGS:
+    if station not in _REQUIRED_LEGS:
         raise ValueError(f"no validation for station {station!r}")
 
     proc = github.git("fetch", "-q", "origin")

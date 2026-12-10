@@ -8,6 +8,14 @@ leg it is, and what kind of change it made, and the tool trusts it.
 
 from __future__ import annotations
 
+import json
+import re
+import subprocess
+import sys
+
+_USAGE = "usage: commit.py <station> <leg> <message> [--kind test|docs]"
+_KINDS = ("test", "docs")
+
 # The type a leg's commit takes from the ticket title, `feat` or `fix`.
 TICKET = "ticket"
 
@@ -53,7 +61,52 @@ def commit(station: str, leg: str, message: str, kind: str | None = None) -> str
             allowed leg words, or nothing is staged.
         PushRejected: Origin refused the push. The commit stays local.
     """
-    raise NotImplementedError
+    legs = LEGS.get(station)
+    if legs is None:
+        raise CommitRefused(f"unknown station {station!r}; stations: {', '.join(LEGS)}")
+    if leg not in legs:
+        raise CommitRefused(f"{station} may not write {leg!r}; allowed leg words: {', '.join(legs)}")
+    if kind is not None and kind not in _KINDS:
+        raise CommitRefused(f"kind must be test or docs, not {kind!r}")
+    branch = _output("git", "rev-parse", "--abbrev-ref", "HEAD")
+    number = re.match(r"\d+", branch)
+    if not number:
+        raise CommitRefused(f"branch {branch!r} doesn't start with an issue number")
+    staged = _run("git", "diff", "--cached", "--quiet")
+    if staged.returncode == 0:
+        raise CommitRefused("nothing is staged")
+
+    issue = number.group()
+    commit_type = kind or legs[leg]
+    if commit_type == TICKET:
+        commit_type = _ticket_type(issue)
+    _output("git", "commit", "-q", "-m", f"{commit_type}: #{issue} {leg}", "-m", message)
+
+    pushed = _run("git", "push", "-q", "-u", "origin", branch)
+    if pushed.returncode:
+        raise PushRejected(f"push rejected, the commit stays local: {pushed.stderr.strip()}")
+    return _output("git", "log", "-1", "--oneline", "--no-decorate")
+
+
+def _run(*command):
+    return subprocess.run(command, capture_output=True, text=True)
+
+
+def _output(*command):
+    """`command`'s trimmed stdout. Raises CommitRefused when it fails."""
+    proc = _run(*command)
+    if proc.returncode:
+        raise CommitRefused(f"{' '.join(command[:3])} failed: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def _ticket_type(issue):
+    """`feat` or `fix`, from the ticket title."""
+    title = json.loads(_output("gh", "issue", "view", issue, "--json", "title"))["title"]
+    match = re.match(r"(feat|fix)\b", title)
+    if not match:
+        raise CommitRefused(f"#{issue}'s title starts with neither feat nor fix: {title!r}")
+    return match.group(1)
 
 
 def main(argv: list[str]) -> int:
@@ -68,10 +121,22 @@ def main(argv: list[str]) -> int:
         0 when committed and pushed, 1 when the push was rejected, and 2 when
         the commit was refused or the arguments don't fit the usage line.
     """
-    raise NotImplementedError
+    kind = None
+    if len(argv) == 5 and argv[3] == "--kind" and argv[4] in _KINDS:
+        kind = argv[4]
+    elif len(argv) != 3:
+        print(_USAGE, file=sys.stderr)
+        return 2
+    try:
+        print(commit(*argv[:3], kind=kind))
+    except CommitRefused as error:
+        print(error, file=sys.stderr)
+        return 2
+    except PushRejected as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.exit(main(sys.argv[1:]))

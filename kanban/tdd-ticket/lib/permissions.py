@@ -7,8 +7,14 @@ included. Never add one to a repo's .claude/settings.json for it. See ADR-0018.
 
 import os
 
+from lib import COMMIT_TOOL
+
 
 SKILLS_DIR = "~/.claude/skills"
+# A station may name the commit tool by its real folder or through the skills folder.
+_INSTALLED_TOOL = f"{SKILLS_DIR}/helper-skill/commit.py"
+_TOOL_PATHS = dict.fromkeys((str(COMMIT_TOOL), _INSTALLED_TOOL, os.path.expanduser(_INSTALLED_TOOL)))
+_USE_THE_TOOL = f"the commit tool, `python3 {COMMIT_TOOL}`, which commits and pushes"
 # Extra folders a station may read beside the project.
 # /tmp is a station's scratch space: comment bodies, checkouts of older commits.
 READ_DIRS = (SKILLS_DIR, "/tmp")
@@ -45,8 +51,10 @@ ALLOWED_TOOLS = (
     "Bash(git blame:*)", "Bash(git branch:*)", "Bash(git rev-list:*)", "Bash(git rev-parse:*)",
     "Bash(git fetch:*)", "Bash(git ls-tree:*)",
     # Writing git, on the ticket branch.
-    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "Bash(git checkout:*)",
+    "Bash(git add:*)", "Bash(git checkout:*)",
     "Bash(git restore:*)", "Bash(git worktree:*)", "Bash(git mv:*)", "Bash(git rm:*)",
+    # Committing and pushing, which only the commit tool does.
+    *(f"Bash(python3 {path}:*)" for path in _TOOL_PATHS),
     # The ticket and its PR. Only comment read/patch on `gh api`; no merge, no close.
     "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh pr view:*)",
     "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh pr create:*)",
@@ -72,13 +80,15 @@ _SECRET_PATHS = (
 )
 _SECRET_REASON = "nothing; secret locations are off limits"
 
-# Deny wins over allow, so these cut the dangerous forms out of `git push:*`
-# and keep secret locations off limits. Each deny rule maps to the allowed form
-# a station uses instead, which `guidance` hands to every session.
+# Deny wins over allow, so these keep plain commits and pushes away from
+# stations and secret locations off limits. Each deny rule maps to the allowed
+# form a station uses instead, which `guidance` hands to every session.
 DISALLOWED_TOOLS = {
-    "Bash(git push --force:*)": "a plain `git push`; a rejected push is a halt",
-    "Bash(git push -f:*)": "a plain `git push`; a rejected push is a halt",
-    "Bash(git push --force-with-lease:*)": "a plain `git push`; a rejected push is a halt",
+    "Bash(git commit:*)": _USE_THE_TOOL,
+    "Bash(git push:*)": _USE_THE_TOOL,
+    "Bash(git push --force:*)": "the commit tool; a rejected push is a halt",
+    "Bash(git push -f:*)": "the commit tool; a rejected push is a halt",
+    "Bash(git push --force-with-lease:*)": "the commit tool; a rejected push is a halt",
     "Bash(git push --delete:*)": "nothing; leave remote branches alone",
     "AskUserQuestion": "a halt block, since nobody reads the session",
     # Deletes go through `git rm`, which a commit records and the PR shows.
