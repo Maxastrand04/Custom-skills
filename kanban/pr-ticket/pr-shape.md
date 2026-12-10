@@ -34,12 +34,12 @@ Internal changes never count, however large. A renamed private function or a res
 
 ## Evidence
 
-<details><summary><count> tests pass</summary>
+<details><summary><passed> of <count> tests pass in CI</summary>
 
-**Before** `<red sha>`, these tests failed.
-**After** `<HEAD sha>`, they pass. <what else ran green, such as the whole suite, 214 tests>
+**Before** `<red sha>`, CI failed these.
+**After** `<HEAD sha>`, CI ran them. <the checks, such as 3 checks green>
 
-- <behaviour, in the ticket's words> `<test file>::<test name>`
+- <behaviour, in the ticket's words> `<test file>::<test name>` <passed or failed>
 
 </details>
 
