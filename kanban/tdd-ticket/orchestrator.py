@@ -854,8 +854,9 @@ def _run(issue, branch, level, resume, acceptance, settings, denied):
             verdict = validate(station, issue, branch, before, result, acceptance, bounce)
             if block and block["Result"] == "halt" and not verdict.failures:
                 if station == "unit-test-ticket" and block["Point"] == _CODE_BREAK_POINT:
-                    broken = _broken_tests(block)
-                    if broken and not _bounce_spent(issue, branch):
+                    failing = _broken_tests(block)
+                    if failing and not _bounce_spent(issue, branch):
+                        broken = failing
                         pending[:0] = ["refactor-ticket", station]
                         break
                 if _is_not_minor_halt(level, station, block):
