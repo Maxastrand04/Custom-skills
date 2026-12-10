@@ -99,6 +99,9 @@ REPO = "repos/{owner}/{repo}"  # `gh api` fills these in from the current repo.
 SKIPPED = ("skipped", "neutral")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TIMESTAMP = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+XDIST_PREFIX = r"(?:\[gw\d+\]\s+\[\s*\d+%\]\s+)?"  # Worker and progress before a pytest-xdist result.
+JS_SUITE_PATH = r"(?:.* > )?"  # Vitest's `<suite> > ` before a test's title.
+JS_TIMING = r"(?:\s+\(?\d+(?:\.\d+)?\s*m?s\)?)?"  # Jest's `(5 ms)` or Vitest's `3ms` after a title.
 
 
 class _GhError(Exception):
@@ -182,9 +185,9 @@ def _result_patterns(name):
         rf"^(FAIL|ERROR): {unittest_id}$",
         rf"^{pytest_id}\s+(PASSED|FAILED|ERROR)\b",
         # pytest-xdist and the short summary put the result first.
-        rf"^(?:\[gw\d+\]\s+\[\s*\d+%\]\s+)?(PASSED|FAILED|ERROR)\s+{pytest_id}(?:\s|$)",
+        rf"^{XDIST_PREFIX}(PASSED|FAILED|ERROR)\s+{pytest_id}(?:\s|$)",
         rf"^\s*--- (PASS|FAIL): {test}(?:\s|$)",
-        rf"^\s*([✓✔✕×])\s+(?:.* > )?{test}(?:\s+\(?\d+(?:\.\d+)?\s*m?s\)?)?$",
+        rf"^\s*([✓✔✕×])\s+{JS_SUITE_PATH}{test}{JS_TIMING}$",
     )]
 
 
@@ -214,25 +217,32 @@ UNITTEST_TEST = r"(\w+) \(([\w.]+)\)(?: (?:\[.*\]|\(.*\)))*"  # Method, dotted i
 PYTEST_TEST = r"([^\s\[]+::[^\s\[]+)(?:\[.*\])?"  # Node id, any parameters.
 FAILED_LINES = [re.compile(pattern) for pattern in (
     rf"^{PYTEST_TEST}\s+(?:FAILED|ERROR)\b",
-    rf"^(?:\[gw\d+\]\s+\[\s*\d+%\]\s+)?(?:FAILED|ERROR)\s+{PYTEST_TEST}(?:\s|$)",
+    rf"^{XDIST_PREFIX}(?:FAILED|ERROR)\s+{PYTEST_TEST}(?:\s|$)",
     r"^\s*--- FAIL: ([^\s/]+)",  # A Go subtest counts as its test.
-    r"^\s*[✕×]\s+(?:.* > )?(.+?)(?:\s+\(?\d+(?:\.\d+)?\s*m?s\)?)?$",
+    rf"^\s*[✕×]\s+{JS_SUITE_PATH}(.+?){JS_TIMING}$",
 )]
+
+
+def _unittest_failure(line, following):
+    """unittest -v's failure match for `line`, whose documented test's result sits on `following`."""
+    return (re.match(rf"^\s*{UNITTEST_TEST} \.\.\. (?:FAIL|ERROR)$", line)
+            or re.match(rf"^(?:FAIL|ERROR): {UNITTEST_TEST}$", line)
+            or (re.search(r" \.\.\. (?:FAIL|ERROR)$", following)
+                and re.match(rf"^\s*{UNITTEST_TEST}$", line)))
+
+
+def _unittest_name(failure):
+    """The dotted id in `failure`, adding the method unittest before Python 3.11 leaves out."""
+    method, dotted = failure.group(1, 2)
+    return dotted if dotted.endswith(f".{method}") else f"{dotted}.{method}"
 
 
 def _failed_tests(lines):
     """Every test `lines` reports failing or erroring, as its runner names it."""
     for line, following in zip(lines, [*lines[1:], ""]):
-        unittest_line = (
-            re.match(rf"^\s*{UNITTEST_TEST} \.\.\. (?:FAIL|ERROR)$", line)
-            or re.match(rf"^(?:FAIL|ERROR): {UNITTEST_TEST}$", line)
-            # A documented test's result sits on the line under its id.
-            or (re.search(r" \.\.\. (?:FAIL|ERROR)$", following)
-                and re.match(rf"^\s*{UNITTEST_TEST}$", line)))
-        if unittest_line:
-            method, dotted = unittest_line.group(1, 2)
-            # Before Python 3.11 the id in brackets stops at the class.
-            yield dotted if dotted.endswith(f".{method}") else f"{dotted}.{method}"
+        failure = _unittest_failure(line, following)
+        if failure:
+            yield _unittest_name(failure)
         for match in (pattern.match(line) for pattern in FAILED_LINES):
             if match:
                 yield match.group(1)
