@@ -46,7 +46,7 @@ Then run the acceptance file, once, and confirm it fails. A branch that is alrea
 
 Read it once, in full, before writing anything. Three things come out of it, and nothing else should:
 
-- **The stubs.** Every signature and docstring. The docstring is the contract: the errors it names, the invariants it promises, the edge cases it describes. All of that is work you owe, whether or not a test covers it.
+- **The stubs.** Every signature, and the docstring for what each entry point is for. You owe the signatures and the tests. Docstring prose binds nothing, so a promise only the docstring makes is not work you owe.
 - **The tests.** Each test's name and docstring is one acceptance criterion. The assertions are the exact bar.
 - **The surrounding code.** Read the region you're about to change, not the whole file.
 
