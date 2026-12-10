@@ -220,7 +220,10 @@ flags = [a for i, a in enumerate(argv) if i == 0 or argv[i - 1] != "--add-dir"]
 text = "\n".join(flags) + "\n" + stdin
 names = ["implement-ticket", "refactor-ticket", "unit-test-ticket",
          "execute-ticket", "review-diff", "pr-ticket"]
-found = {n: text.find(n) for n in names if n in text}
+# The station comes from the prompt, after `--`, or stdin. The flags before it
+# carry permission rules and guidance that name skill paths, such as pr-ticket's ci.py.
+asked = "\n".join((argv[argv.index("--") + 1:] if "--" in argv else []) + [stdin])
+found = {n: asked.find(n) for n in names if n in asked}
 station = min(found, key=found.get)
 model = argv[argv.index("--model") + 1] if "--model" in argv else ""
 with open(w["claude_log"], "a") as log:
