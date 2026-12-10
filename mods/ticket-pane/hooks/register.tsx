@@ -513,9 +513,8 @@ type Pane = {
   /** The mailbox file this session set, and the timer that reads it. */
   inbox?: string
   mailTimer?: { cancel: () => void }
-  /** The id of the latest session to open a mailbox, and of the one it took over from. */
+  /** The id of the latest session to open a mailbox. */
   session?: string
-  replacedSession?: string
   /** The orchestrator's background task id, while its run is watched. */
   taskId?: string
   /** The view the person flipped to; undefined follows whether the pane holds stations. */
@@ -753,15 +752,19 @@ async function openMailbox($: Engine, pane: Pane): Promise<void> {
 }
 
 /**
- * Makes `session` the one holding the mailbox. When another session held it, remembers that one
- * as replaced, so its late `session.end` is skipped, and closes the mailbox it left open.
+ * Makes `session` the one holding the mailbox, so only its `session.end` closes it. When another
+ * session held it, closes the mailbox that one left open.
  */
 async function takeOverMailbox($: Engine, pane: Pane, session: string): Promise<void> {
   const previous = pane.session
   pane.session = session
   if (previous === undefined || previous === session) return
-  pane.replacedSession = previous
   await closeMailbox($, pane)
+}
+
+/** Whether `sessionId` is the session holding the mailbox, or no session holds one yet. */
+function holdsMailbox(pane: Pane, sessionId: string): boolean {
+  return pane.session === undefined || pane.session === sessionId
 }
 
 /** Deletes any file at the mailbox `path` and makes sure its folder exists for the orchestrator to write into. */
@@ -861,8 +864,8 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
  * stations in memory are the only copy. Closing the pane keeps them, and
  * reopening it, on any ticket, draws the latest. `session.end`, whatever its
  * reason, drops them and deletes the file. A `session.start` under another
- * session id does the same to the mailbox it takes over from, and that older
- * session's `session.end`, landing late, then leaves the new mailbox and
+ * session id does the same to the mailbox it takes over from. A
+ * `session.end` under any id but the latest session's leaves the mailbox and
  * stations alone.
  *
  * The orchestrator's exit. A Bash call whose command runs
@@ -960,7 +963,7 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    if (e.sessionId !== pane.replacedSession) await closeMailbox($, pane)
+    if (holdsMailbox(pane, e.sessionId)) await closeMailbox($, pane)
     if (e.reason === 'clear' && pane.shown) {
       stop(pane)
       await $.ui.close({ id: PANE_ID }).catch(() => undefined)
