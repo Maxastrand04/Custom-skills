@@ -45,3 +45,18 @@ The answer: <answer>
 ```
 
 It repeats the `The answer:` line once per answer the user gave this station, oldest first. A retry carries none.
+
+---
+
+## Code break block
+
+When it sends a test-fold code break back to refactor-ticket, the orchestrator appends this after any resume block:
+
+```
+## Code break
+
+Test-fold halted on a code break. Follow the skill's Code break step with these failing tests and checks:
+- <broken>
+```
+
+It repeats the `- ` line once per failing test or `check: <name>` line, in test-fold's order.

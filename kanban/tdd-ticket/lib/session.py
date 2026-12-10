@@ -30,9 +30,7 @@ def prompt(station, issue, branch, step, answers, broken=()):
         then the Resume block when `step` or `answers` is set, then the Code
         break block when `broken` is set.
     """
-    if broken:
-        raise NotImplementedError
-    _, wrapper, resume = _PROMPT_FILE.read_text().split("\n---\n")
+    _, wrapper, resume, code_break = _PROMPT_FILE.read_text().split("\n---\n")
     for key, value in (("<station>", station), ("<N>", str(issue)), ("<branch>", branch),
                        ("<project root>", os.getcwd()), ("<commit tool>", str(COMMIT_TOOL)),
                        ("<legs>", _leg_sentence(station))):
@@ -42,6 +40,9 @@ def prompt(station, issue, branch, step, answers, broken=()):
         head, answer = re.search(r"```\n(.*)\n(.*)\n```", resume, re.S).groups()
         parts.append("\n".join([head.replace("<Step>", step),
                                 *(answer.replace("<answer>", a) for a in answers)]))
+    if broken:
+        head, item = re.search(r"```\n(.*)\n(.*?)\n```", code_break, re.S).groups()
+        parts.append("\n".join([head, *(item.replace("<broken>", b) for b in broken)]))
     return "\n\n".join(parts)
 
 

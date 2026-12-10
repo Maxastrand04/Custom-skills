@@ -49,6 +49,10 @@ _MERGE_TREE_CONFLICT_EXIT = 1
 _NOT_ANCESTOR_EXIT = 1
 # The step of every merge halt, so no station may use it. See ADR-0025.
 _MERGE_STEP = "merge"
+# The Point of a test-fold halt that bounces, and the refactor step and leg words it bounces to.
+_CODE_BREAK_POINT = "code break"
+_CODE_BREAK_STEP = "Code break"
+_CODE_BREAK_LEG = "code break"
 # The width `run` pads each printed field name to, so the values line up.
 _NAME_WIDTH = 10
 # How long, and how often, a just-pushed merge commit without checks is read again.
@@ -132,6 +136,25 @@ def _block_halt(station, runner, block):
 def _is_not_minor_halt(level, station, block):
     """True when a minor-route execute-ticket halt means the ticket needs a grill."""
     return level == "minor" and station == "execute-ticket" and block["Point"] != "tool denied"
+
+
+def _broken_tests(block):
+    """The failing tests and checks a code-break halt names in its Evidence."""
+    return tuple(t.strip() for t in block["Evidence"].split(", ") if t.strip() not in ("", "none"))
+
+
+def _bounce_spent(issue, branch):
+    """True when the branch already holds its code break commit, or when that
+    can't be read, so the halt goes to the user. See ADR-0034."""
+    try:
+        github.fetch_head(branch)
+        base = _base_branch(branch)
+    except RuntimeError:
+        return True
+    proc = github.git("log", "--first-parent", "--no-merges", "--format=%s",
+                      f"origin/{base}..origin/{branch}")
+    marker = rf"\w+: #{issue} {_CODE_BREAK_LEG}"
+    return proc.returncode != 0 or any(re.fullmatch(marker, s) for s in proc.stdout.splitlines())
 
 
 def _pane_route(level):
@@ -647,6 +670,13 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     block named. A second failure ends the run as a "halt" naming the rerun
     harness and model.
 
+    An `unit-test-ticket` halt whose Point is `code break` and whose Evidence
+    names tests bounces instead, when the branch holds no `code break` commit:
+    refactor-ticket runs with those tests, validated as a bounce, then
+    unit-test-ticket runs from the top and the route carries on. A restart of
+    refactor-ticket at step `Code break` is validated as a bounce too. See
+    ADR-0034.
+
     A merge halt from `validate` ends the run as a "halt" without a retry,
     its `step` `merge`, its `point` and `evidence` the merge halt's, naming
     the harness and model the station ran on. See ADR-0025.
@@ -770,15 +800,21 @@ def _run(issue, branch, level, resume, acceptance, settings, denied):
         pane.send(pane_route, at, "halted")
         return outcome
 
-    first = route.index(resume.station) if resume else 0
-    for index in range(first, len(route)):
-        station = route[index]
-        at = index + offset
+    pending = list(route[route.index(resume.station) if resume else 0:])
+    resumed_next = resume is not None
+    broken = ()  # set between a code-break halt and the refactor run it bounces to
+    while pending:
+        station = pending.pop(0)
+        at = route.index(station) + offset
         pane.send(pane_route, at)
         setting = config.stations[station]
         runner = _Runner(setting.harness, setting.model)
-        resumed = resume is not None and index == first
+        resumed, resumed_next = resumed_next, False
         step = resume.step if resumed else ""
+        sent, broken = broken, ()
+        bounce = bool(sent) or (station == "refactor-ticket" and step == _CODE_BREAK_STEP)
+        # Where a halt restarts a bounce whose session named no step.
+        unnamed_step = _CODE_BREAK_STEP if bounce else ""
         answers = resume.answers if resumed else ()
         if resumed:
             runner = _Runner(resume.harness, resume.model)
@@ -796,12 +832,13 @@ def _run(issue, branch, level, resume, acceptance, settings, denied):
             attempt += 1
             try:
                 ran = harness.get(runner.harness, limits[runner.harness]).run(
-                    runner.model, session.prompt(station, issue, branch, step, answers))
+                    runner.model, session.prompt(station, issue, branch, step, answers, sent))
                 result = ran.message
                 if ran.denied:
                     denied[station] = tuple(dict.fromkeys((*denied.get(station, ()), *ran.denied)))
             except HarnessHalt as halt:
-                return ended(_halt(station, runner, halt.point, step=step, evidence=halt.evidence))
+                return ended(_halt(station, runner, halt.point, step=step or unnamed_step,
+                                   evidence=halt.evidence))
             block = session.parse_block(result)
 
             if station == "pr-ticket":
@@ -814,23 +851,30 @@ def _run(issue, branch, level, resume, acceptance, settings, denied):
                 return Outcome(status="done", pr_url=pr["url"] if pr else "",
                                report=session.report_before_block(result))
 
-            verdict = validate(station, issue, branch, before, result, acceptance)
+            verdict = validate(station, issue, branch, before, result, acceptance, bounce)
             if block and block["Result"] == "halt" and not verdict.failures:
+                if station == "unit-test-ticket" and block["Point"] == _CODE_BREAK_POINT:
+                    broken = _broken_tests(block)
+                    if broken and not _bounce_spent(issue, branch):
+                        pending[:0] = ["refactor-ticket", station]
+                        break
                 if _is_not_minor_halt(level, station, block):
                     return ended(Outcome(status="not minor", point=block["Point"], evidence=block["Evidence"]))
                 return ended(_block_halt(station, runner, block))
             if verdict.merge_point:
                 return ended(_merge_halt(station, runner, verdict))
             if verdict.no_checks:
-                return ended(_no_checks_halt(station, runner, branch))
+                return ended(_no_checks_halt(station, runner, branch, step=unnamed_step))
             if not verdict.failures:
                 break
             if attempt == 1:
-                step = block["Step"] if block else ""
+                # A restarted bounce has no test list in its prompt, so it keeps its step.
+                step = block["Step"] if block else ("" if sent else unnamed_step)
                 runner = _Runner(setting.rerun_harness, setting.rerun_model)
                 continue
             return ended(_halt(station, runner, f"{station} failed validation twice",
-                               step=block["Step"] if block else "", evidence="; ".join(verdict.failures)))
+                               step=block["Step"] if block else unnamed_step,
+                               evidence="; ".join(verdict.failures)))
     return Outcome(status="stop", point="the route ended without a pr-ticket report")
 
 
@@ -906,8 +950,8 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
     Raises ValueError for a station not listed above, and for `bounce`
     with any station but refactor-ticket.
     """
-    if bounce:
-        raise NotImplementedError
+    if bounce and station != "refactor-ticket":
+        raise ValueError(f"only refactor-ticket bounces, not {station!r}")
     _require_validated(station)
     failures = []
     block = session.parse_block(result)
@@ -924,6 +968,8 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
     if proc.returncode:
         failures.append(f"git fetch failed: {github.first_line(proc.stderr)}")
     required, allowed = _REQUIRED_LEGS[station], LEGS[station]
+    if bounce:
+        required = required | {_CODE_BREAK_LEG}
     commits = f"{before}..origin/{branch}"
     subjects = github.git("log", "--reverse", "--first-parent", "--no-merges", "--format=%s",
                           commits).stdout.splitlines()
