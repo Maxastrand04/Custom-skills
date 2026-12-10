@@ -78,27 +78,27 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TIMESTAMP = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ")
 
 
-class GhError(Exception):
+class _GhError(Exception):
     pass
 
 
-def gh_api(*args):
-    """Return what `gh api <args>` prints, raising GhError when it fails."""
+def _gh_api(*args):
+    """Return what `gh api <args>` prints, raising _GhError when it fails."""
     call = " ".join(("gh", "api", *args))
     try:
         proc = subprocess.run(["gh", "api", *args], capture_output=True,
                               encoding="utf-8", errors="replace")
     except OSError as error:
-        raise GhError(f"`{call}` failed: {error}")
+        raise _GhError(f"`{call}` failed: {error}")
     if proc.returncode:
         first = next(iter(proc.stderr.strip().splitlines()), f"exit {proc.returncode}")
-        raise GhError(f"`{call}` failed: {first}")
+        raise _GhError(f"`{call}` failed: {first}")
     return proc.stdout
 
 
-def read_check_runs(sha):
+def _read_check_runs(sha):
     path = f"{REPO}/commits/{sha}/check-runs?per_page=100"
-    text = gh_api("--paginate", path).strip()
+    text = _gh_api("--paginate", path).strip()
     # `--paginate` prints one JSON object per page, back to back.
     decoder, runs, end = json.JSONDecoder(), [], 0
     try:
@@ -108,40 +108,50 @@ def read_check_runs(sha):
             while end < len(text) and text[end].isspace():
                 end += 1
     except (ValueError, KeyError) as error:
-        raise GhError(f"`gh api {path}` printed something unreadable: {error}")
+        raise _GhError(f"`gh api {path}` printed something unreadable: {error}")
     return runs
 
 
-def finished_check_runs(sha, poll):
+def _finished_check_runs(sha, poll):
     """Read the commit's check runs until every one has completed."""
     while True:
-        runs = read_check_runs(sha)
+        runs = _read_check_runs(sha)
         if all(run["status"] == "completed" for run in runs):
             return runs
         time.sleep(poll)
 
 
-def result_of(run):
+def _result_of(run):
     if run["conclusion"] == "success":
         return "pass"
     return "skipped" if run["conclusion"] in SKIPPED else "fail"
 
 
-def has_job_log(run):
+def _has_job_log(run):
     app = (run.get("app") or {}).get("slug", "github-actions")
     return app == "github-actions" and run["conclusion"] != "skipped"
 
 
-def log_lines(run):
-    text = gh_api(f"{REPO}/actions/jobs/{run['id']}/logs")
+def _log_lines(run):
+    text = _gh_api(f"{REPO}/actions/jobs/{run['id']}/logs")
     return [ANSI.sub("", TIMESTAMP.sub("", line)).rstrip() for line in text.splitlines()]
 
 
-def result_patterns(name):
+def _bare_test(name):
+    """`name` without its `<file>::` prefix, escaped for a regex."""
+    return re.escape(re.sub(r"^[^\s:]+::(?:\w+::)*", "", name))
+
+
+def _unittest_id(test):
+    """unittest -v's id for `test`, `test_login (tests.test_auth.AuthTests.test_login)`."""
+    return rf"{test} \([\w.]+\)(?: \(.*\))?"
+
+
+def _result_patterns(name):
     """Regexes matching a runner's result line for `name`, each capturing the result."""
-    test = re.escape(re.sub(r"^[^\s:]+::(?:\w+::)*", "", name))
+    test = _bare_test(name)
     pytest_id = rf"[^\s\[]+::{test}(?:\[.*\])?"
-    unittest_id = rf"{test} \([\w.]+\)(?: \(.*\))?"
+    unittest_id = _unittest_id(test)
     return [re.compile(pattern) for pattern in (
         rf"^\s*{unittest_id} \.\.\. (ok|FAIL|ERROR)$",
         rf"^(FAIL|ERROR): {unittest_id}$",
@@ -153,10 +163,9 @@ def result_patterns(name):
     )]
 
 
-def unittest_docstring_results(name, lines):
+def _unittest_docstring_results(name, lines):
     """unittest -v splits a documented test: its id on one line, `<docstring> ... ok` on the next."""
-    bare = re.escape(re.sub(r"^[^\s:]+::(?:\w+::)*", "", name))
-    header = re.compile(rf"^\s*{bare} \([\w.]+\)(?: \(.*\))?$")
+    header = re.compile(rf"^\s*{_unittest_id(_bare_test(name))}$")
     for line, following in zip(lines, lines[1:]):
         if header.match(line):
             result = re.search(r" \.\.\. (ok|FAIL|ERROR)$", following)
@@ -164,11 +173,11 @@ def unittest_docstring_results(name, lines):
                 yield result.group(1)
 
 
-def status_of(name, logs):
-    patterns = result_patterns(name)
+def _status_of(name, logs):
+    patterns = _result_patterns(name)
     results = set()
     for lines in logs:
-        results.update(unittest_docstring_results(name, lines))
+        results.update(_unittest_docstring_results(name, lines))
         for line in lines:
             results.update(match.group(1) for match in (p.match(line) for p in patterns) if match)
     if results & {"FAIL", "FAILED", "ERROR", "✕", "×"}:
@@ -176,14 +185,14 @@ def status_of(name, logs):
     return "passed" if results else "missing"
 
 
-def seconds(text):
+def _seconds(text):
     value = float(text)
     if value < 0:
         raise ValueError(text)
     return value
 
 
-def parse_args(argv):
+def _parse_args(argv):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("commit")
     parser = argparse.ArgumentParser(prog="ci.py", description="Read a commit's CI results.")
@@ -192,14 +201,14 @@ def parse_args(argv):
     tests = commands.add_parser("tests", parents=[common], help="Result of each named test")
     tests.add_argument("names", nargs="+", metavar="name")
     for command in (checks, tests):
-        command.add_argument("--poll", type=seconds, default=30, metavar="SECONDS")
+        command.add_argument("--poll", type=_seconds, default=30, metavar="SECONDS")
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     """Run the command line above on `argv`, `sys.argv[1:]` when None, and return its exit code."""
     try:
-        args = parse_args(argv)
+        args = _parse_args(argv)
     except SystemExit as exit_:
         return exit_.code
     resolved = subprocess.run(
@@ -209,18 +218,18 @@ def main(argv=None):
         print(f"error: {args.commit} doesn't resolve to a commit", file=sys.stderr)
         return 2
     try:
-        runs = finished_check_runs(resolved.stdout.strip(), args.poll)
+        runs = _finished_check_runs(resolved.stdout.strip(), args.poll)
         if not runs:
             return 3
         if args.command == "checks":
             for run in sorted(runs, key=lambda run: run["name"]):
-                print(result_of(run), run["name"])
-            return 1 if any(result_of(run) == "fail" for run in runs) else 0
-        logs = [log_lines(run) for run in runs if has_job_log(run)]
+                print(_result_of(run), run["name"])
+            return 1 if any(_result_of(run) == "fail" for run in runs) else 0
+        logs = [_log_lines(run) for run in runs if _has_job_log(run)]
         for name in args.names:
-            print(status_of(name, logs), name)
+            print(_status_of(name, logs), name)
         return 0
-    except GhError as error:
+    except _GhError as error:
         print(f"error: {error}", file=sys.stderr)
         return 4
 
