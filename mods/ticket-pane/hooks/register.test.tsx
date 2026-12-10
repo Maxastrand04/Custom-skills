@@ -83,6 +83,8 @@ function world(on: On, start: { branch?: string; issues?: Record<number, Issue>;
     env: {} as Record<string, string | undefined>,
     // The engine refuses the Mod's environment writes.
     isEnvDenied: false,
+    // The id the environment gives for the current session.
+    sessionId: 'session-1',
   }
   const ran = (exitCode: number, stdout: string) => ({
     value: { exitCode, stdout, stderr: exitCode ? 'error' : '', isStdoutTruncated: false, isStderrTruncated: false },
@@ -118,7 +120,7 @@ function world(on: On, start: { branch?: string; issues?: Record<number, Issue>;
     return { value: {} }
   })
   on('process.hookEnv', () => ({
-    value: { CLAUDE_PLUGIN_DATA: '/data/ticket-pane', CLAUDE_CODE_SESSION_ID: 'session-1' },
+    value: { CLAUDE_PLUGIN_DATA: '/data/ticket-pane', CLAUDE_CODE_SESSION_ID: w.sessionId },
   }))
   on('fs.read', (_, e) => {
     const text = w.files.get(e.path)
@@ -1261,6 +1263,55 @@ test('the session ending deletes the mailbox file', async ($, on) => {
   w.files.set(path, JSON.stringify(update(1)))
   await $.session.end({ reason: 'logout', sessionId: 's' })
   expect(w.files.has(path)).toBe(false)
+})
+
+// A new session after /clear
+
+/** Starts the session `/clear` opens, leaving the old session's `session.end` still to run. */
+async function startNext($: any, w: ReturnType<typeof world>) {
+  w.sessionId = 'session-2'
+  await start($)
+}
+
+/** The old session's `session.end`, landing after the new session started. */
+async function endPrevious($: any) {
+  await $.session.end({ reason: 'clear', sessionId: 'session-1' })
+}
+
+test('the new mailbox is read within a second after the old session ends late', async ($, on) => {
+  const w = await opened($, on)
+  await startNext($, w)
+  await endPrevious($)
+  await deliver(w, update(1))
+  expect(w.files.has(inbox(w))).toBe(false)
+})
+
+test('the old session ending late leaves the new mailbox file in place', async ($, on) => {
+  const w = await opened($, on)
+  await startNext($, w)
+  w.files.set(inbox(w), JSON.stringify(update(1)))
+  await endPrevious($)
+  expect(w.files.has(inbox(w))).toBe(true)
+})
+
+test('the old session ending late keeps the stations the new session read', async ($, on) => {
+  const w = await opened($, on)
+  await startNext($, w)
+  await deliver(w, update(1))
+  await endPrevious($)
+  await skill($, 'tdd-ticket', '5')
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'running') })).toBeDefined()
+  await ui.unmount()
+})
+
+test("the new session's start deletes the old session's mailbox file", async ($, on) => {
+  const w = await opened($, on)
+  const old = inbox(w)
+  w.files.set(old, JSON.stringify(update(1)))
+  await startNext($, w)
+  await endPrevious($)
+  expect(w.files.has(old)).toBe(false)
 })
 
 // Before the first update
