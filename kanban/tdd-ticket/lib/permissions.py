@@ -62,6 +62,8 @@ ALLOWED_TOOLS = (
     "Bash(go test:*)", "Bash(cargo test:*)", "Bash(make test:*)",
     # Claude Code Mods.
     "Bash(claude plugin test:*)",
+    # pr-ticket's CI reader. Stations call it by absolute path, and rules don't expand ~.
+    f"Bash(python3 {os.path.expanduser(SKILLS_DIR)}/pr-ticket/ci.py:*)",
 )
 
 _SEARCH_TOOLS = ("Glob", "Grep")
