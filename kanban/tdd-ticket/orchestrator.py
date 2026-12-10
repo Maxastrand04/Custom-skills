@@ -401,44 +401,31 @@ def _run_command(args):
 
 @dataclass(frozen=True)
 class Gate:
-    """What `gate` found about one ticket.
-
-    `stop` is None when the ticket may go ahead. Otherwise it is the one line
-    `tdd-ticket` prints before stopping, and `level` and `branch` may be empty.
-    """
+    """What `gate` found about one ticket, and whether it may go ahead."""
 
     issue: int
     level: str  # "minor", "medium" or "major", from the effort: label
     branch: str  # "<N>-<slug>"
+    # None when the ticket may go ahead. Otherwise the one line `tdd-ticket`
+    # prints before stopping, and `level` and `branch` may be empty.
     stop: str | None
 
 
 def gate(ticket: str, branch: str | None = None) -> Gate:
-    """Check a ticket from GitHub and git, before any model runs.
+    """Check a ticket from GitHub and git before any model runs, so a ticket
+    that can't go ahead stops at no cost. Changes nothing anywhere.
 
-    `ticket` is `42`, `#42` or a GitHub issue URL. `branch` is the branch the
-    user named, or None to take `<N>-<slug>` from the ticket's `## Branch`
-    section, falling back to a slug of the title.
+    Args:
+        ticket: `42`, `#42` or a GitHub issue URL.
+        branch: The branch the user named, or None to take it from the
+            ticket's `## Branch` section, else from a slug of its title.
 
-    Reads the issue with `gh`, the branch's ticket PR with `gh`, and the
-    branch with `git` against `origin`. Changes nothing anywhere.
+    Returns:
+        A Gate with the level and branch, its `stop` the line to print when
+        the ticket can't go ahead.
 
-    Returns a Gate whose `stop` is one of these lines, checked in this order,
-    or None when every check passes:
-
-    - `This ticket is labelled trivial because no test covers it. Run a supervised session instead.`
-    - `#<N> has no effort label. Label it per ticket-shapes.md and start again.`
-    - `#<N> is a question ticket. Nothing to implement.`
-    - `The PR for <branch> merged as #<PR>. More work needs a new ticket and branch.`
-    - `#<N>'s branch already reached <leg>. tdd-ticket doesn't resume an interrupted run.`,
-      when the branch carries any commit after its `chore: #<N> start`
-      commit, with <leg> read from the newest commit's leg words.
-
-    A missing branch, or one holding only its start commit, passes.
-    A failed `gh` or `git` call is a stop too, its line naming the command
-    and its first line of stderr.
-
-    Raises ValueError when `ticket` is none of the three reference forms.
+    Raises:
+        ValueError: `ticket` is none of the three reference forms.
     """
     number = _ticket_number(ticket)
 
@@ -497,37 +484,17 @@ def gate(ticket: str, branch: str | None = None) -> Gate:
 
 
 def setup(issue: int, branch: str) -> str | None:
-    """Open a ticket's branch, ticket PR and decisions comment, before any station.
+    """Open a ticket's branch, start commit, ticket PR and decisions comment
+    on GitHub before any station runs. Reuses every piece that exists, so a
+    retry duplicates nothing. Never touches the local checkout. See ADR-0023.
 
-    `tdd-ticket` calls it on every level once `gate` passes, before the
-    architect grill or `run`. `issue` and `branch` are what `gate` returned.
-    See ADR-0023.
+    Args:
+        issue: The ticket's issue number, from `gate`.
+        branch: The ticket branch, from `gate`.
 
-    Works on `origin` and GitHub only. It never checks out, creates or moves
-    a local branch, and never touches the working tree.
-
-    Brings the ticket to this state, in this order, reusing each piece that
-    already exists so a retry after a failed `setup` duplicates nothing:
-
-    1. `origin/<branch>` carries an empty `chore: #<issue> start` commit,
-       with `Issue: #<issue>` as its body, on top of the default branch.
-       A branch that already holds its start commit is left as it is.
-    2. One open draft ticket PR from `<branch>` into the default branch,
-       titled with the issue's title, its body the draft body in
-       `ticket-pr.md`. An open PR for the branch is reused as it is.
-    3. The issue carries one comment `Ticket PR: <PR URL>`. An existing one
-       naming that URL is not posted again.
-    4. The PR carries one comment whose body is exactly `## Decisions`.
-       Any PR comment whose first line is `## Decisions` counts as existing
-       and is left untouched, so its decisions and ticks stay as they are.
-
-    On a fresh ticket the PR therefore shows its body, the start commit and
-    the decisions comment, in that order.
-
-    Returns None when every piece is in place. Otherwise returns one line
-    naming the failed command and the first line of its stderr, such as
-    `gh pr create failed: HTTP 401: Bad credentials`, and does nothing after
-    the failure. Pieces made before it stay for the retry to reuse.
+    Returns:
+        None when every piece is in place, else one line naming the failed
+        command and the first line of its stderr.
     """
     try:
         _set_up(issue, branch)
@@ -586,172 +553,62 @@ def _open_ticket_pr(issue, branch, default, title):
 
 @dataclass(frozen=True)
 class Resume:
-    """Where a restarted run picks up, copied from the halt it follows.
-
-    `answers` holds every answer the user gave this station in this ticket's
-    run, oldest first. `harness` and `model` are the harness and model the
-    halt named for the restart, used for this station whatever the settings
-    file now says for it.
-    """
+    """Where a restarted run picks up, copied from the halt it follows."""
 
     station: str
     step: str
-    answers: tuple[str, ...]
+    answers: tuple[str, ...]  # every answer the user gave this station, oldest first
+    # The harness and model the halt named, used for this station whatever
+    # the settings file now says.
     harness: str  # a harness name, such as "claude"
     model: str  # spelled the way `harness` spells it
 
 
 @dataclass(frozen=True)
 class Outcome:
-    """How a `run` ended.
+    """How a `run` ended, holding what `tdd-ticket` prints, and on a halt
+    what it needs to restart the run. Fields that don't apply to a status are
+    empty strings."""
 
-    `status` is one of:
-
-    - "done": every station passed and pr-ticket reached its report.
-      `pr_url` is the ticket PR. `report` is pr-ticket's closing lines,
-      `Branch` to `Reviewer`, verbatim, which the wrapper prints as they are.
-    - "halt": a station needs the user. `station`, `step`, `point`,
-      `evidence` and `options` come from the station's result block, or
-      describe the failed validation. `harness` and `model` are the harness
-      and model a restart runs on.
-      The wrapper asks the user, then calls `run` again with a Resume built
-      from these fields and the answer.
-    - "not minor": `execute-ticket` halted on anything but a denied tool,
-      so the ticket needs a grill.
-      `point` and `evidence` come from its result block. Not restartable.
-    - "stop": the run can't start. `point` is the one line to print.
-      Not restartable.
-
-    Fields that don't apply to a status are empty strings.
-
-    `denied` applies to every status. It maps each station that ran in this
-    invocation and asked for a call the harness's lists don't cover to
-    those calls, each once, first asked first, as the harness's RunResult
-    names them. Calls from every attempt of a station count, a failed first
-    attempt and a crashed one included. Stations appear in route order, and
-    a station with no such calls is absent, so it is {} when there were
-    none. Nothing outside this Outcome holds them: no file, no comment, no
-    later run.
-    """
-
+    # "done": pr-ticket reached its report. "halt": a station needs the user,
+    # and a restart can follow. "not minor": execute-ticket found the ticket
+    # needs a grill. "stop": the run couldn't start. Neither of the last two
+    # can be restarted.
     status: str
-    pr_url: str = ""
+    pr_url: str = ""  # the ticket PR, on "done"
+    # On "halt", from the station's result block or the failed check. On
+    # "stop" and "not minor", `point` is the line to print.
     station: str = ""
     step: str = ""
     point: str = ""
     evidence: str = ""
     options: str = ""
-    harness: str = ""
+    harness: str = ""  # what a restart after a "halt" runs on
     model: str = ""
-    report: str = ""
+    report: str = ""  # pr-ticket's closing lines, `Branch` to `Reviewer`, on "done"
+    # On every status, per station in route order, each call neither of its
+    # harness's lists covered, once, first asked first. Nothing else keeps them.
     denied: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def run(issue: int, branch: str, level: str, resume: Resume | None = None,
         acceptance: str | None = None, settings: Path = SETTINGS_PATH) -> Outcome:
-    """Run every station after the grill for one ticket, in order, headless.
+    """Run every station after the grill for one ticket in route order, each
+    in a headless session, and validate each. Ends on pr-ticket's report, a
+    halt for the user, or a stop. Pushes base merges and sends progress to
+    the ticket pane. See ADR-0015 and ADR-0034.
 
-    `level` picks the route, a fixed order of stations:
+    Args:
+        issue: The ticket's issue number.
+        branch: The ticket branch.
+        level: "minor", "medium" or "major", which picks the route.
+        resume: Where a restart after a halt picks up, or None for a fresh run.
+        acceptance: The command proven red on the architect commit, on
+            "medium" and "major". None on "minor".
+        settings: The settings file naming each station's harness and models.
 
-    - "medium" and "major": implement-ticket, refactor-ticket,
-      unit-test-ticket, then pr-ticket.
-    - "minor": execute-ticket, review-diff, then pr-ticket.
-
-    Before the first station, and before anything else, the run reads
-    `settings` with `lib.settings.load` for that route. A SettingsError ends
-    it as "stop", its `point` the error's line, before any station starts.
-
-    Each station runs once through `lib.harness.get` with its setting's
-    harness and that harness's limits, calling `run` with the setting's
-    model and a prompt opening with the station's slash command and the
-    line `Option: orchestrated`. The run never checks which harness it is.
-    After each station but pr-ticket, `validate` checks the branch, which
-    brings it up to date with its base through `merge_base` once the
-    station's own checks pass. A station that fails validation reruns once,
-    on its setting's rerun harness and rerun model, at the step its result
-    block named. A second failure ends the run as a "halt" naming the rerun
-    harness and model.
-
-    An `unit-test-ticket` halt whose Point is `code break` and whose Evidence
-    names tests bounces instead, when the branch holds no `code break` commit:
-    refactor-ticket runs with those tests, validated as a bounce, then
-    unit-test-ticket runs from the top and the route carries on. A restart of
-    refactor-ticket at step `Code break` is validated as a bounce too. See
-    ADR-0034.
-
-    A merge halt from `validate` ends the run as a "halt" without a retry,
-    its `step` `merge`, its `point` and `evidence` the merge halt's, naming
-    the harness and model the station ran on. See ADR-0025.
-
-    A station's own halt is a hard stop and ends the run as a "halt" naming
-    the harness and model it ran on, except on the minor route, where an
-    `execute-ticket` halt ends it as "not minor" unless its Point is
-    `tool denied`. A head commit with no CI checks ends it as a "halt"
-    without a retry. When the PR's `mergeable` state is CONFLICTING, reading
-    an UNKNOWN state again for up to one minute, its `point` is
-    `the ticket PR conflicts with <base>` and its `evidence` lists the
-    conflicting file paths, one per line, or is empty when they cannot be
-    computed.
-
-    A HarnessHalt from the harness ends the run as a "halt" without a retry
-    or validation, naming the station and the harness and model that raised
-    it, with the HarnessHalt's `point` and `evidence`. Its `step` is the
-    step the station started at.
-
-    A call the harness denied never ends or retries the run by itself. The
-    station is judged on its RunResult's `message` as usual, and the run
-    adds its RunResult's `denied` calls under that station in the Outcome's
-    `denied`, whatever status the run ends on.
-
-    On "medium" and "major", with no `resume`, the run first checks that
-    `origin/<branch>` ends in this ticket's `architect red` commit, and ends
-    as "stop" before any station when it doesn't.
-
-    `acceptance` is the shell command `tdd-ticket` proved red on the architect
-    commit, running only the ticket's acceptance file. On "medium" and
-    "major" it judges implement-ticket and refactor-ticket in place of CI, as
-    `validate` describes, so neither waits for checks and a head commit with
-    no checks doesn't halt them. It is None on "minor". `main` refuses a
-    missing one on "medium" and "major" and a given one on "minor", so `run`
-    trusts it.
-
-    With `resume`, the run skips the stations before `resume.station`, starts
-    that station at `resume.step` on `resume.harness` and `resume.model` with
-    every answer in its prompt, and carries on with the rest of the route as
-    normal. A `resume.step` of `merge` starts no session for
-    `resume.station`. The run calls `merge_base` for it instead, as though
-    the station had just passed its own checks, and carries on with the
-    next station when that passes. Any failure there, a merge halt or a
-    failed acceptance or CI check, ends the run as a "halt" at step `merge`
-    on `resume.harness` and `resume.model`, without a retry. The settings
-    file is still read and checked in full for the route, and its rerun
-    harness and model still apply if the resumed
-    station fails validation. A `resume.harness` no harness piece exists for,
-    or one not installed, ends the run as "stop".
-
-    The run tells the ticket pane where it stands through `lib.pane.send`,
-    on the route as the pane shows it: architect-ticket first on "medium"
-    and "major", then the route above. It sends:
-
-    - once every check before the first station passes, that station
-      `running`, architect-ticket `done` before it. With `resume`, the
-      resumed station `running` and every station before it `done`, a
-      `merge` step included.
-    - when a station passes validation, the next station `running`.
-    - when the run ends as "halt", "not minor" or "stop" once a station has
-      started, that station `halted`.
-    - when pr-ticket reaches its report, every station `done`.
-
-    A rerun after a failed validation sends nothing, so the station keeps
-    its first start time. A "stop" before the first station sends nothing.
-    Sending never changes how the run goes, and the run reads nothing back.
-
-    Outside calling `setup` on a "minor" run when `origin/<branch>` does not
-    exist yet, the run posts nothing on GitHub itself and reads no decisions
-    comment. It writes no state file and never writes `settings`. Never raises
-    for a station's failure; a crash, a missing result block or a spent cap is
-    a failed validation. A failed `setup` or `gh` call before a station starts
-    ends it as "stop".
+    Returns:
+        The Outcome the run ended on.
     """
     denied: dict[str, tuple[str, ...]] = {}
     outcome = _run(issue, branch, level, resume, acceptance, settings, denied)
@@ -884,74 +741,38 @@ def _run(issue, branch, level, resume, acceptance, settings, denied):
 @dataclass(frozen=True)
 class Validation:
     """What `validate` or `merge_base` found. The station passed when
-    `failures` is empty, `no_checks` is False and `merge_point` is "".
+    `failures` is empty, `no_checks` is False and `merge_point` is ""."""
 
-    `failures` holds one line per failed check, in the order checked.
-    `no_checks` is True when the head commit has no CI checks at all, which
-    `run` ends as a halt rather than a retry.
-    `merge_point` is the point of a merge halt, which `run` ends as a halt
-    at step `merge` rather than a retry, or "" when there was none.
-    `merge_evidence` is its evidence, or "". A merge halt comes with no
-    failure lines and `no_checks` False, since nothing after it runs.
-    """
-
-    failures: tuple[str, ...]
-    no_checks: bool
-    merge_point: str = ""
+    failures: tuple[str, ...]  # one line per failed check, in the order checked
+    no_checks: bool  # the head commit has no CI checks, a halt rather than a retry
+    merge_point: str = ""  # a merge halt's point, a halt at step `merge`, or ""
     merge_evidence: str = ""
 
 
 def validate(station: str, issue: int, branch: str, before: str, result: str,
              acceptance: str | None = None, bounce: bool = False) -> Validation:
-    """Check what one station left behind, from git, GitHub and its result,
-    and bring the branch up to date with its base once its own checks pass.
+    """Check what one station left behind, from git, GitHub and its result
+    block, and merge the base branch in once its own checks pass. `run`
+    calls it after every station but pr-ticket. See ADR-0016 and ADR-0024.
 
-    `before` is the commit `origin/<branch>` pointed at when the station
-    started. `result` is the session's final message, or "" when it crashed
-    or spent its cap. `acceptance` is the command `run` got, or None.
-    `bounce` is True when `station` is refactor-ticket on a code-break
-    bounce, which then also requires a `code break` commit. See ADR-0034.
+    Args:
+        station: The station that just ran.
+        issue: The ticket's issue number.
+        branch: The ticket branch.
+        before: The commit `origin/<branch>` pointed at when the station started.
+        result: The session's final message, or "" when it crashed or spent its cap.
+        acceptance: The command that judges implement-ticket and
+            refactor-ticket in place of CI, or None.
+        bounce: True when refactor-ticket runs a code-break bounce, which
+            then needs a `code break` commit. See ADR-0034.
 
-    The station's commits are the non-merge commits on the first-parent
-    chain of `before..origin/<branch>`. A merge commit, and every commit a
-    merge brought in, is never one of them, whoever made the merge, so a
-    merge from the base branch never fails the commits, records or base
-    tests check. See ADR-0024.
+    Returns:
+        A Validation holding every failed check, a merge halt, or a head
+        commit with no checks.
 
-    Checks, in this order:
-
-    1. **Result block.** `result` ends with the eight-line block from
-       `subagent-prompt.md`, its `Station` line names `station`, and its
-       `Result` line is `green` or `halt`. A well-formed `halt` block passes
-       here and skips every later check, since `run` treats it as a hard stop.
-    2. **Commits.** Fetches `origin`. Every one of the station's commits
-       has the subject `<type>: #<issue> <leg words>` with leg words `LEGS`
-       lists for the station, and the station's required commits are among
-       them:
-
-       - implement-ticket: requires `implement green`.
-       - refactor-ticket: requires none, since a refactor that changes
-         nothing makes no commit. On a `bounce`, requires `code break`.
-       - unit-test-ticket: requires `tidy and fold`.
-       - execute-ticket: requires `red` and `green`.
-       - review-diff: requires none.
-
-       A commit on the local branch but not on `origin` fails this check.
-    3. **Records.** No station commit changed a file under `docs/adr/` or
-       `docs/pcr/`, except a new ADR carrying `**Status:** found` written by
-       refactor-ticket, review-diff or execute-ticket.
-    4. **Base tests.** No station commit deleted a file that exists on the
-       repo's default branch and is a test file: under a `test`, `tests` or
-       `__tests__` directory, or named `test_*`, `*_test.*`, `*.test.*` or
-       `*.spec.*`. A test removed from inside a file that stays is not
-       caught.
-    5. **Merge, then acceptance or CI.** Only when checks 1 to 4 added no
-       failure line: returns what `merge_base(station, issue, branch,
-       acceptance)` returns. When they
-       did add one, nothing is merged and neither acceptance nor CI runs.
-
-    Raises ValueError for a station not listed above, and for `bounce`
-    with any station but refactor-ticket.
+    Raises:
+        ValueError: `station` has no checks, or `bounce` is set for a
+            station other than refactor-ticket.
     """
     if bounce and station != "refactor-ticket":
         raise ValueError(f"only refactor-ticket bounces, not {station!r}")
@@ -1012,59 +833,24 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
 
 
 def merge_base(station: str, issue: int, branch: str, acceptance: str | None = None) -> Validation:
-    """Bring `origin/<branch>` up to date with its base, then judge the result.
+    """Merge the ticket PR's base branch into `origin/<branch>` when it has
+    moved, push it, then judge the result by the acceptance command or CI.
+    `validate` calls it once a station passes its own checks, and `run` on a
+    restart at step `merge`. See ADR-0025 to ADR-0027.
 
-    `validate` calls this once a station passes its own checks, and `run`
-    calls it in the station's place on a resume at step `merge`.
-    `acceptance` is the command `run` got, or None.
+    Args:
+        station: The station being judged.
+        issue: The ticket's issue number, for the merge commit's subject.
+        branch: The ticket branch.
+        acceptance: The command that judges implement-ticket and
+            refactor-ticket in place of CI, or None.
 
-    The base is the open ticket PR's base branch, or the repo's default
-    branch when `branch` has no open PR. See ADR-0026.
+    Returns:
+        A Validation holding every failed check, a merge halt, or a head
+        commit with no checks.
 
-    1. **Fetch.** Fetches `origin`. A failed fetch fails with
-       `git fetch failed: <first line of stderr>`, and nothing later runs.
-    2. **Merge.** When `origin/<base>` is already in `origin/<branch>`'s
-       history, nothing is merged and no commit is made. Otherwise, in the
-       current directory's checkout, in this order:
-
-       - A tracked file that differs from `HEAD` is a merge halt with the
-         point `uncommitted changes in the project root` and no evidence.
-         Untracked files don't count. Nothing is merged.
-       - A `HEAD` that isn't `origin/<branch>` is a merge halt with the
-         point `HEAD is not origin/<branch>` and no evidence. Nothing is
-         merged.
-       - A merge that conflicts is aborted, leaving the checkout and
-         `origin/<branch>` as they were. It is a merge halt with the point
-         `the ticket branch conflicts with <base> at <base commit>`, the
-         base commit as `git rev-parse --short` prints it, and the
-         conflicting paths as evidence, one per line.
-       - A clean merge becomes one merge commit whose first parent is the
-         station's head and whose subject is `chore: #<issue> merge <base>`
-         (ADR-0027), pushed to `origin/<branch>`. A failed push fails with
-         `git push failed: <first line of stderr>`.
-
-       A merge halt or a failure skips step 3.
-    3. **Acceptance or CI**, on whatever `origin/<branch>` now points at.
-       For implement-ticket and refactor-ticket with an `acceptance`
-       command, the acceptance check runs and CI is never read, so
-       `no_checks` stays False. Otherwise, the CI check runs.
-
-       - **Acceptance.** Fails with `uncommitted changes in the project root`
-         when a tracked file in the current directory's checkout differs
-         from `HEAD`, and with `HEAD is not origin/<branch>` when the two
-         commits differ. Either one skips the command. Otherwise runs
-         `acceptance` through the shell in the current directory, its output
-         discarded. Exit 0 passes. Any other exit fails with
-         `acceptance command exited <code>`, and a command still running
-         after `ACCEPTANCE_TIMEOUT_SECONDS` is killed and fails with
-         `acceptance command still running after <minutes> minutes`.
-         Untracked files don't count as changes.
-       - **CI.** Waits for every check on the ticket PR's head commit to
-         finish. Any check that ends in anything but success or skipped
-         fails, and so does a check still pending after 30 minutes. No
-         checks at all sets `no_checks` and adds no failure line.
-
-    Raises ValueError for a station `validate` has no checks for.
+    Raises:
+        ValueError: `station` has no checks.
     """
     _require_validated(station)
 
@@ -1091,38 +877,16 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
 
 
 def main(argv: list[str]) -> int:
-    """The command line `tdd-ticket` calls, `python3 orchestrator.py ...`.
+    """The command line `tdd-ticket` calls, with the subcommands `gate`,
+    `setup` and `run`. Prints what the wrapper relays.
 
-    Three subcommands:
+    Args:
+        argv: The arguments after `orchestrator.py`, the subcommand first.
 
-    - `gate <ticket> [--branch <branch>]` calls `gate`. On a pass it prints
-      `<level> <branch>` and returns 0. On a stop it prints the stop line and
-      returns 1.
-    - `setup <issue> <branch>` calls `setup`. When it returns None it prints
-      nothing and returns 0. Otherwise it prints the returned line and
-      returns 1. A non-numeric `<issue>` or a missing argument prints usage
-      and returns 2.
-    - `run <issue> <branch> <level> [--acceptance <command>] [--resume
-      <station> <step> <harness> <model>] [--answer <text>]...` calls `run`
-      with the shipped settings file. `--acceptance` takes the whole command
-      as one argument and is passed on as `run`'s `acceptance`. Each
-      `--answer` is one earlier answer for the resumed station, oldest
-      first, and needs `--resume`. `<model>` is passed as written, quoted
-      when it holds spaces. Flags may come in any order after `<level>`.
-
-    `run` prints the Outcome as aligned `Name      value` lines, `Status`
-    first, then every non-empty field among `PR`, `Station`, `Step`, `Point`,
-    `Evidence`, `Options`, `Harness` and `Model`, then one `Denied` line per
-    call in `denied`, as `Denied    <station>: <call>`, stations in route
-    order and each station's calls in order, then `report` verbatim. With
-    `denied` empty it prints no `Denied` line. It returns 0 for "done", 1
-    for "stop", 3 for "halt" and 4 for "not minor", whatever `denied` holds.
-
-    Bad arguments, including `--answer` without `--resume`, a `--resume`
-    station not on the level's route, an empty `--resume` harness or model,
-    a missing or blank `--acceptance` on medium or major, an `--acceptance`
-    on minor and a repeated `--acceptance`, print usage and return 2.
-    Whether the harness exists is `run`'s check, not this one.
+    Returns:
+        The exit code: 0 for a pass or "done", 1 for a gate stop, a failed
+        setup or a "stop", 2 for bad arguments, 3 for "halt" and 4 for
+        "not minor".
     """
     if argv[:1] == ["gate"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--branch")):
         try:
