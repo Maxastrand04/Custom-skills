@@ -66,16 +66,16 @@ gh label create effort:major --color D93F0B || true
 
 Effort measures how much of the user the ticket needs, not how big the diff is. A one-line change to a name half the codebase calls needs the user at every step, because getting it wrong breaks those callers. A large swap behind a stable interface needs only a review, because the tests decide whether it's right.
 
-A module here is one file. A public interface is any name, parameter, or return value that code outside its own file calls or could call.
+A module here is one file. A ticket changes a public interface only when a caller's code would have to change with it: a name, a parameter, what the return value is, or which exceptions are raised. A behaviour change that keeps those four is not one, even when it rewords a docstring.
 
-**Major checks.** The ticket is `major` if any of these hold:
+**Major checks.** The ticket is `major` if either of these holds:
 
-1. **It needs a new module.** The work adds a file rather than changing existing ones.
-2. **It changes the behaviour of more than one module.** Callers that only follow a renamed or reshaped interface don't count.
-3. **It changes a public interface that more than one other module already calls.** An interface with no callers yet, or one caller, can still change cheaply. One the system depends on breaks in many places when it's wrong.
-4. **`git revert` of the merged PR can't undo it completely.** A migration, an external resource, or data written that a revert leaves behind.
+1. **It changes a public interface that more than one other module already calls.** An interface with no callers yet, or one caller, can still change cheaply. One the system depends on breaks in many places when it's wrong.
+2. **`git revert` of the merged PR can't undo it completely.** A migration, an external resource, or data written that a revert leaves behind.
 
-**Everything else** stays inside one module and reverts cleanly. Pick the first level that matches:
+A new module, or behaviour changed across several modules, is `medium` at most. Neither breaks a caller on its own, and a revert undoes both.
+
+**Everything else** breaks at most one caller and reverts cleanly. Pick the first level that matches:
 
 | Level | When | The user's part |
 |---|---|---|
@@ -84,7 +84,7 @@ A module here is one file. A public interface is any name, parameter, or return 
 | `effort:trivial` | Implementation only, a few lines, and a Behaviour line no automated test can reach | Works alongside the agent, keeps it inside the ticket, and checks what no test reaches |
 | `effort:minor` | Implementation only, and automated tests reach every Behaviour line | Reviews the finished change |
 
-Implementation only means no public interface changes and no record is needed.
+Implementation only means no public interface changes and no record is needed. A ticket that changes behaviour, in one module or several, without changing what any caller's code must follow is implementation only, so it is `minor` when tests reach every Behaviour line.
 
 A ticket with an untestable Behaviour line that is more than a few lines of work fits no level. Split the untestable part into its own `trivial` ticket.
 
