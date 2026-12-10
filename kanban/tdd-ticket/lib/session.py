@@ -4,6 +4,9 @@ import os
 import re
 from pathlib import Path
 
+from lib import COMMIT_TOOL
+from commit import LEGS
+
 _PROMPT_FILE = Path(__file__).parent.parent / "subagent-prompt.md"
 _BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Guess", "Options")
 
@@ -12,7 +15,8 @@ def prompt(station, issue, branch, step, answers):
     """The prompt from subagent-prompt.md, its placeholders filled."""
     _, wrapper, resume = _PROMPT_FILE.read_text().split("\n---\n")
     for key, value in (("<station>", station), ("<N>", str(issue)), ("<branch>", branch),
-                       ("<project root>", os.getcwd())):
+                       ("<project root>", os.getcwd()), ("<commit tool>", str(COMMIT_TOOL)),
+                       ("<legs>", _leg_sentence(station))):
         wrapper = wrapper.replace(key, value)
     parts = [wrapper.strip(), "Option: orchestrated"]
     if step or answers:
@@ -20,6 +24,12 @@ def prompt(station, issue, branch, step, answers):
         parts.append("\n".join([head.replace("<Step>", step),
                                 *(answer.replace("<answer>", a) for a in answers)]))
     return "\n\n".join(parts)
+
+
+def _leg_sentence(station):
+    """The prompt's sentence naming the leg words `station` may commit with."""
+    legs = ", ".join(f"`{leg}`" for leg in LEGS.get(station, ()))
+    return f"Your leg words are {legs}." if legs else "You have no leg words, so you commit nothing."
 
 
 def _block_start(lines):

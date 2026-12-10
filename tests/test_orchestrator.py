@@ -255,6 +255,9 @@ json.dump(w, open(path, "w"))
 def git(*args):
     subprocess.run(["git", *args], check=True, capture_output=True)
 
+if action.get("checkout"):
+    git("fetch", "-q", "origin")
+    git("checkout", "-q", action["checkout"])
 if action.get("branch"):
     git("checkout", "-q", "-b", action["branch"])
     git("commit", "-q", "--allow-empty", "-m", f"chore: #{n} start")
@@ -403,7 +406,7 @@ class World:
         self.state = {
             "issue": {"number": N, "title": "feat: Add widgets", "body": SPEC_BODY, "state": "OPEN",
                       "labels": [{"name": "ticket:task"}, {"name": "effort:major"}], "comments": []},
-            "prs": {BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL, "baseRefName": "main"}]},
+            "prs": {BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL, "baseRefName": "main", "comments": []}]},
             "checks": {"*": PASS},
             "claude": {},
             "calls": {},
@@ -621,6 +624,16 @@ class GateTests(unittest.TestCase):
                          "#7's branch already reached green, by `implement-ticket`. "
                          "tdd-ticket doesn't resume an interrupted run.")
 
+    def test_reports_an_architect_red_commit_as_red(self):
+        """A newest `architect red` commit is reported as red, by architect-ticket."""
+        self.w.branch(f"feat: #{N} architect red")
+        self.assertIn("reached red, by `architect-ticket`", orc.gate("7").stop)
+
+    def test_a_leg_two_stations_share_names_the_first_listed(self):
+        """A newest `refactor` commit is put down to refactor-ticket, not execute-ticket."""
+        self.w.branch(f"refactor: #{N} refactor")
+        self.assertIn("by `refactor-ticket`", orc.gate("7").stop)
+
     def test_names_an_unknown_leg(self):
         """A newest commit with unknown leg words names an unknown leg."""
         self.w.branch("wip widgets")
@@ -673,12 +686,25 @@ class RunRouteTests(unittest.TestCase):
         self.assertEqual([s for s, _ in self.w.stations()],
                          ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"])
 
-    def test_minor_passes_when_execute_opens_the_branch(self):
-        """A minor ticket with no branch yet passes when execute-ticket opens it."""
-        self.w.script("execute-ticket", {"branch": BRANCH})
+    def test_minor_runs_setup_from_default_branch_when_branch_is_missing(self):
+        """A minor run with no branch yet runs setup off origin/main, not the working branch, then finishes."""
+        self.w.set(prs={})
+        self.w.git("checkout", "-q", "-b", "other-work")
+        self.w.write({"unrelated.txt": "stay off ticket branch\n"})
+        self.w.commit("chore: unrelated local work")
+        self.w.script("execute-ticket", {"checkout": BRANCH})
         outcome = orc.run(N, BRANCH, "minor")
         self.assertEqual((outcome.status, self.w.stations()), ("done", [
             ("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")]))
+        subjects = self.w.git("log", "--reverse", "--format=%s", f"origin/main..origin/{BRANCH}").splitlines()
+        self.assertEqual(subjects, [f"chore: #{N} start", f"test: #{N} red", f"feat: #{N} green"])
+
+    def test_minor_skips_setup_when_branch_exists(self):
+        """A minor run whose branch already exists on origin does not run setup again."""
+        self.w.branch()
+        outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual(outcome.status, "done")
+        self.assertFalse(any("pr create" in line for line in self.w.gh_calls()))
 
     def test_minor_stops_when_gh_fails_before_the_branch_exists(self):
         """A failed gh call before a minor branch exists ends as stop and starts no station."""
@@ -1541,8 +1567,6 @@ class ConflictingPrTests(unittest.TestCase):
         fetch = ("fetch", "origin", "main")
         merge = ("merge-tree", "--write-tree", "--name-only", "--no-messages",
                  "origin/main", BRANCH)
-        self.assertIn(fetch, commands)
-        self.assertIn(merge, commands)
         self.assertLess(commands.index(fetch), commands.index(merge))
 
     def test_conflict_evidence_lists_paths_without_tree_id(self):
@@ -1634,8 +1658,8 @@ class ConflictingPrTests(unittest.TestCase):
 
         with mock.patch.object(github, "git", side_effect=inspect):
             self.run_with("CONFLICTING")
-        self.assertEqual(len(snapshots), 2)
-        self.assertEqual(snapshots[0], snapshots[1])
+        # One snapshot before the inspection and one after, both the same.
+        self.assertEqual(snapshots, snapshots[:1] * 2)
 
 
 class MinorHaltTests(unittest.TestCase):
@@ -1762,6 +1786,15 @@ class ValidateTests(unittest.TestCase):
         """refactor-ticket may add a regression commit beside its refactor commit."""
         self.assertEqual(self.check("refactor-ticket", f"fix: #{N} regression",
                                     f"refactor: #{N} refactor").failures, ())
+
+    def test_passes_refactor_with_no_commit(self):
+        """A refactor that changed nothing, and so committed nothing, passes."""
+        self.assertEqual(self.check("refactor-ticket").failures, ())
+
+    def test_fails_execute_writing_start(self):
+        """execute-ticket may not write `start`, since the orchestrator opens the branch."""
+        self.assertTrue(self.check("execute-ticket", f"chore: #{N} start", f"test: #{N} red",
+                                   f"feat: #{N} green").failures)
 
     def test_passes_execute_with_red_and_green(self):
         """execute-ticket passes with its red and green commits."""
@@ -2997,7 +3030,7 @@ class PaneUpdateTests(unittest.TestCase):
 
     def test_the_first_update_on_minor_shows_execute_running(self):
         """When execute-ticket starts on minor, it is the first station and running."""
-        self.w.script("execute-ticket", {"branch": BRANCH})
+        self.w.branch()
         self.w.run("minor")
         self.assertEqual(states(self.snapshots()[0]), expected(MINOR, 0))
 

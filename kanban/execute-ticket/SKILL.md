@@ -12,12 +12,14 @@ One session, one ticket, all three legs of **red-green-refactor**, no gates. The
 
 Every `../` path resolves from this skill's directory. Never search the repo for it.
 
+**Commits.** Make every commit after the start commit with the commit tool, never with `git commit` or `git push`. Stage the files, then run `python3 ../helper-skill/commit.py execute-ticket <leg> "<body>"`, where `<leg>` is `red`, `green` or `refactor`. The tool writes the subject and pushes. The subjects named below show each leg's default type. Add `--kind test` or `--kind docs` when the staged change is only tests or only docs. A non-zero exit is a halt.
+
 **Orchestrated runs.** `tdd-ticket` starts this skill in a subagent with the line `Option: orchestrated`. With that line, five things change, and nothing else:
 
 - When `origin` already has `<branch>`, step 1 runs `git fetch origin` and `git checkout <branch>` instead of `git checkout -b`. `tdd-ticket` opened the branch and its ticket PR, so reuse both.
 
 - Follow **Decisions comment** in `../helper-skill/ticket-pr.md`. The qualifying check halts exactly as written, at every step. Of the loop exits, a decision that needs no record is yours, so settle it in code and note it. The rest stay halts. `review-diff` reads your decisions next, so write every decision as a plain bullet, and write your fold before step 7.
-- Skip step 6. Don't push for `pr-ticket` and don't invoke it. Push the branch with `git push -u origin <branch>` and go to step 7.
+- Skip step 6. Don't invoke `pr-ticket`. Every commit is already pushed, so go to step 7.
 - Word every halt without naming a skill or a command. The orchestrator decides the route, so `/architect-ticket <N>` and the like stay out of the halt text, on the ticket PR too.
 - End with step 7's three lines, without `pr-ticket`'s report, then the result block the orchestrator's prompt defines.
 
@@ -129,7 +131,7 @@ Update `CONTEXT.md` if the branch shifted a domain term and the file exists, and
 
 ## 6. Hand off to pr-ticket
 
-`git push -u origin <branch>`, then invoke the `pr-ticket` skill with the issue number as its argument. It writes the PR body from the branch, marks the PR ready or leaves it a draft, and returns its report. It reads your `test: #<N> red` commit as the red commit and the amendment notes from the comments, so post nothing extra for it. If it halts, pass the halt on word for word and stop.
+The commit tool has pushed every commit, so invoke the `pr-ticket` skill with the issue number as its argument. It writes the PR body from the branch, marks the PR ready or leaves it a draft, and returns its report. It reads your `test: #<N> red` commit as the red commit and the amendment notes from the comments, so post nothing extra for it. If it halts, pass the halt on word for word and stop.
 
 Do not close the issue. `Closes #<N>` closes it on merge, and merging is the review.
 
