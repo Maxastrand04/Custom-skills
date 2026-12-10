@@ -56,6 +56,8 @@ The `effort:minor` label was applied at filing, before anyone read the code. Re-
 
 > #<N> needs a decision I shouldn't make unattended: <which check, one line>. Relabel it to the effort level that check gives and take that route.
 
+A docstring edit is not a public interface change. Rewording a docstring to match changed behaviour, with the name, parameters, what the return value is and the exceptions raised all unchanged, passes the check, so bring it up to the docstring format and carry on.
+
 The same halt applies at any later step where a check turns out to fail. Leave a branch that already carries commits in place and name it in the halt. Never delete it.
 
 **Completion criterion:** the major checks, the public interface, and the need for a record each judged against the code, every Behaviour line matched to a test that can reach it, and the test runner command found.
