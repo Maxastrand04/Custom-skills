@@ -11,11 +11,13 @@ The branch is finished and committed. You push it, rewrite its **ticket PR** fro
 
 **You never edit code or tests.** A problem you find goes in `For the reviewer`, not into a commit.
 
-`pr-shape.md` and `ticket-pr.md` sit beside this `SKILL.md`. Read both from this skill's directory, never from the repo. You never amend the Spec, so from `ticket-pr.md` you only need Open or reuse it, Where notes go and Current Spec.
+**You never run tests or a coverage tool**, neither in this checkout nor in a temporary one. Every test result comes from CI, read with `ci.py`. This departs from `test-runs.md` at every step that runs tests, so you take only its Docs-only and code-markdown override sections.
 
-**You never stop to ask.** Where a step or `ticket-pr.md` would ask the user something, take the way forward the step names, write the PR anyway, and put the open question in `For the reviewer` as a yellow item. The reviewer tackles it on GitHub. The only halts are Committed and Green in step 1, and a PR that already merged per `ticket-pr.md`.
+`pr-shape.md`, `ticket-pr.md`, `test-runs.md` and `ci.py` sit beside this `SKILL.md`. Read and run them from this skill's directory, never from the repo. You never amend the Spec, so from `ticket-pr.md` you only need Open or reuse it, Where notes go and Current Spec.
 
-## 1. Pin the work and check the handoff
+**You never stop to ask.** Where a step or `ticket-pr.md` would ask the user something, take the way forward the step names, write the PR anyway, and put the open question in `For the reviewer` as a yellow item. The reviewer tackles it on GitHub. The only halts are Committed in step 1, a push that fails, and a PR that already merged per `ticket-pr.md`.
+
+## 1. Pin the work and push
 
 Take the issue number from the arguments, or else from the branch name, which carries it. Use the current branch unless the arguments name one. Fetch the ticket with `gh issue view <number> --comments`, read as the current Spec in `ticket-pr.md`. With no number anywhere, carry on as No ticket below says.
 
@@ -25,19 +27,22 @@ Open or reuse the ticket PR per `ticket-pr.md`, and note whether it is a draft a
 
 **No ticket.** Write the PR from the diff and the commits alone. The Summary and every behaviour come from the code, in its own words, and the title follows `pr-shape.md` with a type and short title taken from what the diff does. Leave out the `Closes #<N>` line, and skip every `ticket-pr.md` step that needs the issue number. Add a yellow item: `No ticket linked, so nothing checked this branch against a spec.`
 
-Halt unless both checks hold, naming the one that failed:
+Halt unless **Committed** holds: `git status --porcelain` is empty. Never commit someone else's leftovers to make it so.
 
-- **Committed.** `git status --porcelain` is empty. Never commit someone else's leftovers to make it so.
-- **Green.** The whole suite passes. If not, say which tests fail and stop. With no suite in the repo, record that for Evidence and carry on.
+Then push, so CI starts on `HEAD` while you read and write:
 
-Keep the suite's pass count for Evidence.
+```
+git push -u origin <branch>
+```
+
+If the push fails, halt with its error.
 
 ## 2. Read the branch
 
 - **The ticket**, for the why and its words.
 - **The commits.** `git log <base>..HEAD --format='%h %s%n%b'`. A commit body that records a decision, such as an `Amends ADR-` line, says what was settled.
 - **The diff.** `git diff <base>...HEAD`, read in full, so the Summary describes the code and not the commit messages.
-- **The tests.** Find the tests that turned green on this branch, as `pr-shape.md`'s Evidence says. Then compare every test file the diff adds or moves with where and how the repo's other tests live. A test file off the project's convention, such as a per-ticket acceptance file left beside the module tests, is a yellow reviewer item.
+- **The tests.** List every test the diff adds or changes, and find the red commit, as `pr-shape.md`'s Evidence says. Then compare every test file the diff adds or moves with where and how the repo's other tests live. A test file off the project's convention, such as a per-ticket acceptance file left beside the module tests, is a yellow reviewer item.
 - **The review note.** A comment on the issue or the ticket PR whose first line is a review station's heading, `## <skill name> note`, or a GitHub review on the PR. Read them with `gh issue view <N> --json comments`, `gh pr view <PR> --json comments,reviews`. Take the newest. Then list the commits made after its `createdAt` with `git log <base>..HEAD --format='%h %cI %s'`. Compare them as times, not strings, since git prints a local offset and GitHub prints UTC. The **skip list** is the types `test`, `docs` and `chore`, with or without a scope, as in `test:` or `docs(readme):`. A later commit whose subject opens with a skip-list type leaves the note current, since it changes no code behaviour. Any other later commit, typed or not, means the note no longer covers `HEAD`.
 - **Reviewer items.** Every `For the reviewer` line in the issue and ticket PR comments, plus one yellow item per row in the note's `Found, not fixed` table. Add one line per amendment note, naming the Spec lines it changed and linking the note. The decisions comment and older `## <station> decisions` comments make no items, and decisions never keep the PR a draft (ADR-0019). An item about code outside the ticket's scope that the change breaks moves to Blast radius instead.
 
@@ -63,7 +68,7 @@ Closes #<N>
 ...
 ```
 
-Write Summary, Evidence, Merge danger and `For the reviewer` per `pr-shape.md`. Copy each reviewer item from its comment so it reads on its own, and sort it into its colour group. Write each red and yellow item as an unticked checkbox, `- [ ] <item>`, unless the current body you kept in step 1 has the same text ticked, which keeps its `- [x]`. An item whose text changed comes back unticked, and an item this run doesn't produce drops out, ticked or not.
+Write Summary, Merge danger and `For the reviewer` per `pr-shape.md` while CI runs. Evidence and the items CI decides come in step 4. Copy each reviewer item from its comment so it reads on its own, and sort it into its colour group. Write each red and yellow item as an unticked checkbox, `- [ ] <item>`, unless the current body you kept in step 1 has the same text ticked, which keeps its `- [x]`. An item whose text changed comes back unticked, and an item this run doesn't produce drops out, ticked or not.
 
 Every body says where the review stands, in `For the reviewer`:
 
@@ -71,31 +76,43 @@ Every body says where the review stands, in `For the reviewer`:
 - **A note older than a commit off the skip list.** A yellow item: `The review note at <link> predates <short sha>, so the later commits went unreviewed.`, naming the oldest such commit.
 - **No note.** A yellow item: `No review note on this branch.`
 
-**Don't wait for approval.** Once the body is written, go straight to step 4. The user reads the body on the PR, and the PR is the review.
+**Don't wait for approval.** The user reads the body on the PR, and the PR is the review.
 
-## 4. Push, rewrite and mark ready
+## 4. Read CI
+
+From the repo, run `python3 <skill dir>/ci.py checks HEAD`. It waits until CI finishes, and you set it no time limit. Run it in the background, or run it again if your shell tool's own limit stops it. On exit 3 right after the push, when the repo has CI workflows that run on this branch, wait a minute and run it once more, since a run takes a moment to appear.
+
+Then write Evidence as `pr-shape.md` says, with `ci.py tests` on `HEAD` and on the red commit. Add what CI decides to the body:
+
+- **Green, exit 0.** No item.
+- **Red, exit 1.** A red item per failing check, `CI check <name> failed.`, and per `failed` test, `<test file>::<test name> failed in CI.`
+- **No checks, exit 3.** Judge the whole `git diff <base>...HEAD` by `test-runs.md`'s Docs-only and code-markdown override. A docs-only change gets no item. Anything else gets the red item `No CI ran on <HEAD sha>.`
+- **Unreadable, exit 2 or 4, from `checks` or `tests` on `HEAD`.** The red item `CI couldn't be read: <the script's error>.`
+
+On the red commit, any exit but 0 drops the Before line and adds no item.
+
+## 5. Rewrite and mark ready
 
 Replace the ticket PR's title and description:
 
 ```
-git push -u origin <branch>
 gh pr edit <PR> --title "<PR title>" --body-file <file>
 ```
 
-Then the unticked red and yellow items in `For the reviewer` decide the PR's state. A ticked item counts as dealt with.
+Then CI and the unticked red and yellow items in `For the reviewer` decide the PR's state. A ticked item counts as dealt with, except that ticking never clears CI: a failed, missing or unreadable run keeps the PR a draft. A docs-only change with no checks counts as green.
 
-- **No unticked red or yellow item.** Mark a draft ready with `gh pr ready <PR>`.
-- **Any unticked red or yellow item.** The PR stays a draft. If it was already marked ready, turn it back with `gh pr ready <PR> --undo`. The user deals with each item and ticks its box on GitHub, then marks the PR ready or reruns `pr-ticket`. Ticking a box runs nothing.
+- **CI green and no unticked red or yellow item.** Mark a draft ready with `gh pr ready <PR>`.
+- **Anything else.** The PR stays a draft. If it was already marked ready, turn it back with `gh pr ready <PR> --undo`. The user deals with each item and ticks its box on GitHub, then marks the PR ready or reruns `pr-ticket`. Ticking a box runs nothing.
 
 Write the body to a temp file outside the repo, so nothing stray lands in the working tree. Never close the issue. `Closes #<N>` closes it on merge, and merging is the user's call.
 
-## 5. Report
+## 6. Report
 
-Close with these lines and nothing after them. With no suite in the repo, the Suite line reads `none in repo`. The PR line adds `, marked ready`, or `, draft, <count> items to tackle` when unticked red or yellow items kept it a draft. The Review line reads `current`, `stale` or `none`.
+Close with these lines and nothing after them. The CI line reads `green, <count> checks`, `red, <count> failing`, `none, docs-only`, `none` or `unreadable`. The PR line adds `, marked ready`, or `, draft, <count> items to tackle` when unticked red or yellow items kept it a draft. The Review line reads `current`, `stale` or `none`.
 
 ```
 Branch    42-fix-expired-session, pushed
-Suite     green, 214 tests
+CI        green, 3 checks
 Title     feat: (3.2) Add OAuth login
 PR        https://github.com/owner/repo/pull/57
 Review    none
