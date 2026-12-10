@@ -739,12 +739,7 @@ async function openMailbox($: Engine, pane: Pane): Promise<void> {
     const dir = env.CLAUDE_PLUGIN_DATA ?? '/tmp/ticket-pane'
     const session = env.CLAUDE_CODE_SESSION_ID ?? 'session'
     const path = `${dir}/inbox-${session}.json`
-    const previous = pane.session
-    pane.session = session
-    if (previous !== undefined && previous !== session) {
-      pane.replacedSession = previous
-      await closeMailbox($, pane)
-    }
+    await takeOverMailbox($, pane, session)
     pane.mailTimer?.cancel()
     pane.mailTimer = undefined
     const { deny } = await $.env.set('TICKET_PANE_INBOX', path)
@@ -755,6 +750,18 @@ async function openMailbox($: Engine, pane: Pane): Promise<void> {
   } catch {
     pane.inbox = undefined
   }
+}
+
+/**
+ * Makes `session` the one holding the mailbox. When another session held it, remembers that one
+ * as replaced, so its late `session.end` is skipped, and closes the mailbox it left open.
+ */
+async function takeOverMailbox($: Engine, pane: Pane, session: string): Promise<void> {
+  const previous = pane.session
+  pane.session = session
+  if (previous === undefined || previous === session) return
+  pane.replacedSession = previous
+  await closeMailbox($, pane)
 }
 
 /** Deletes any file at the mailbox `path` and makes sure its folder exists for the orchestrator to write into. */
