@@ -210,6 +210,34 @@ def _status_of(name, logs):
     return "passed" if results else "missing"
 
 
+UNITTEST_TEST = r"(\w+) \(([\w.]+)\)(?: (?:\[.*\]|\(.*\)))*"  # Method, dotted id, any subtest.
+PYTEST_TEST = r"([^\s\[]+::[^\s\[]+)(?:\[.*\])?"  # Node id, any parameters.
+FAILED_LINES = [re.compile(pattern) for pattern in (
+    rf"^{PYTEST_TEST}\s+(?:FAILED|ERROR)\b",
+    rf"^(?:\[gw\d+\]\s+\[\s*\d+%\]\s+)?(?:FAILED|ERROR)\s+{PYTEST_TEST}(?:\s|$)",
+    r"^\s*--- FAIL: ([^\s/]+)",  # A Go subtest counts as its test.
+    r"^\s*[✕×]\s+(?:.* > )?(.+?)(?:\s+\(?\d+(?:\.\d+)?\s*m?s\)?)?$",
+)]
+
+
+def _failed_tests(lines):
+    """Every test `lines` reports failing or erroring, as its runner names it."""
+    for line, following in zip(lines, [*lines[1:], ""]):
+        unittest_line = (
+            re.match(rf"^\s*{UNITTEST_TEST} \.\.\. (?:FAIL|ERROR)$", line)
+            or re.match(rf"^(?:FAIL|ERROR): {UNITTEST_TEST}$", line)
+            # A documented test's result sits on the line under its id.
+            or (re.search(r" \.\.\. (?:FAIL|ERROR)$", following)
+                and re.match(rf"^\s*{UNITTEST_TEST}$", line)))
+        if unittest_line:
+            method, dotted = unittest_line.group(1, 2)
+            # Before Python 3.11 the id in brackets stops at the class.
+            yield dotted if dotted.endswith(f".{method}") else f"{dotted}.{method}"
+        for match in (pattern.match(line) for pattern in FAILED_LINES):
+            if match:
+                yield match.group(1)
+
+
 def _seconds(text):
     value = float(text)
     if value < 0:
@@ -237,8 +265,6 @@ def main(argv=None):
         args = _parse_args(argv)
     except SystemExit as exit_:
         return exit_.code
-    if args.command == "failed":
-        raise NotImplementedError("ci.py failed")
     resolved = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{args.commit}^{{commit}}"],
         capture_output=True, text=True)
@@ -254,6 +280,11 @@ def main(argv=None):
                 print(_result_of(run), run["name"])
             return 1 if any(_result_of(run) == "fail" for run in runs) else 0
         logs = [_log_lines(run) for run in runs if _has_job_log(run)]
+        if args.command == "failed":
+            failures = sorted({test for lines in logs for test in _failed_tests(lines)})
+            for test in failures:
+                print(test)
+            return 1 if failures else 0
         for name in args.names:
             print(_status_of(name, logs), name)
         return 0
