@@ -13,7 +13,7 @@ The note's first line is always `## review-diff note`, exactly. A comment starti
 
 Ticket #<N>, branch `<branch>`, pre-review commit `<short hash>`
 
-Suite: <green, 142 passed | none in repo, check each fix by hand>
+Tests: CI <green, 3 checks | no checks> at entry, <14 covering tests passed, 2 rerun | whole suite once, 142 passed | none run, docs-only | no suite in repo, check each fix by hand>
 
 **Drift**
 
@@ -58,6 +58,7 @@ Left untracked: `notes.txt`, `scratch.py`
 
 - **Findings only.** No hit, no row. A table with no rows becomes one line, `**Fixes** none`.
 - **Cap every cell.** Middle column 6 words, last column 8. No sentences, no trailing periods. Truncate a deep path from the left, `.../handlers/order.ts:17`.
-- **No suite.** The Suite line says so, and every row in Fixes and Drift is one the user should check by hand.
+- **Tests line.** CI's state on the pushed head at entry, then the one test run the review made, never a full-suite count from CI. The whole-suite form appears only when CI had no checks.
+- **No suite.** The Tests line says so, and every row in Fixes and Drift is one the user should check by hand.
 - **Amended drift** links its amendment note on the ticket PR instead of restating it.
 - **Left untracked** names the files the user chose to leave out. Drop the line when there are none.
