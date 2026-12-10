@@ -32,7 +32,7 @@ Tests run per `../helper-skill/test-runs.md`. CI on the pushed head is the only 
 
 Halt unless all three hold, naming the one that failed:
 
-- **Refactored.** `git log main..HEAD` has a commit whose subject is `refactor: #<N> refactor`. If not, say to run `/refactor-ticket` first.
+- **Refactored.** `git log main..HEAD` has a commit with the leg words `refactor`, a subject `<type>: #<N> refactor` of any type. With no such commit, the ticket PR has a comment whose first line is `## refactor-ticket note`, since a refactor that changed nothing commits nothing. With neither, say to run `/refactor-ticket` first.
 - **Not yet folded.** The diff adds exactly one acceptance file. If it adds none, the fold already ran, so say so and stop.
 - **Only stale tests red.** Every failing test is on the stale list. A failing test that isn't, or a `check: <name>` line from `ci.py failed`, is a code break: the code is wrong, and you never edit code. Halt, name each such test or check, and say `/refactor-ticket` left it red.
 
@@ -54,7 +54,13 @@ The rules are the **Test rules** in `test-standards.md`. A Project Convention Re
 
 ## 3. Run and commit
 
-Run the tests that cover the module scope, once, per **Run the covering tests once** in `test-runs.md`. They include every test file step 2 changed. The code hasn't moved, so red means a test edit is wrong. Fix the test, then run only the tests that failed. On green, commit as `test: #<N> tidy and fold`, then push with `git push`, so step 4's comment points at commits the ticket PR shows. CI's run on that push is the full-suite check.
+Run the tests that cover the module scope, once, per **Run the covering tests once** in `test-runs.md`. They include every test file step 2 changed. The code hasn't moved, so red means a test edit is wrong. Fix the test, then run only the tests that failed. On green, stage the test files and commit with the commit tool, resolved from this skill's directory, never with `git commit` or `git push`:
+
+```
+python3 ../helper-skill/commit.py unit-test-ticket "tidy and fold" "Issue: #<N>"
+```
+
+The tool writes the subject, `test: #<N> tidy and fold`, and pushes, so step 4's comment points at commits the ticket PR shows. CI's run on that push is the full-suite check. A non-zero exit is a halt.
 
 ## 4. Comment on the ticket PR
 

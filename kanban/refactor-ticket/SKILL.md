@@ -23,6 +23,8 @@ The first of the two sessions that make up the refactor leg of **red-green-refac
 
 Word every question and report per the `gloss-me` skill.
 
+**Commits.** Make every commit with the commit tool, resolved from this skill's directory, never with `git commit` or `git push`. Stage the files, then run `python3 ../helper-skill/commit.py refactor-ticket "<leg>" "<body>"`, where `<leg>` is `refactor`, `regression`, `spec gap` or `module halt`. The tool writes the subject and pushes. The subjects named below show each leg's default type. Add `--kind test` or `--kind docs` when the staged change is only tests or only docs. A non-zero exit is a halt.
+
 ## 1. Pin the work and the diff
 
 The branch carries its GitHub issue number in the name, following the branch-naming convention every ticket publishes. Take the current branch, or the one the user names, extract the number, and fetch the ticket with `gh issue view <number> --comments`.
@@ -134,10 +136,10 @@ Judge both against the whole branch diff, not just your refactor edits.
 
 Run the tests that cover the files you touched, once, per **Run the covering tests once** in `../helper-skill/test-runs.md`. Leave out the stale tests from step 3, which stay red. On a docs-only refactor, run none. If step 3 ran the whole suite on exit 3, it already spent this station's full run, so this is still the covering run.
 
-- **All green.** Commit the refactor, the docs, and any record together as one commit on the branch, so the refactor stays separately readable from the rest of the branch. Subject: `refactor: #<N> refactor`. An amended ADR adds one line under the body, `Amends ADR-0003: <why, one line>`, since the file carries no history. A found ADR adds `Comment in <file> moved to ADR-NNNN`. Then push with `git push`, so step 8's comment points at commits the ticket PR shows.
+- **All green.** Commit the refactor, the docs, and any record together as one commit on the branch, so the refactor stays separately readable from the rest of the branch. Subject: `refactor: #<N> refactor`. An amended ADR adds one line under the body, `Amends ADR-0003: <why, one line>`, since the file carries no history. A found ADR adds `Comment in <file> moved to ADR-NNNN`. When the refactor changed nothing, make no commit. Step 8's note is then the handoff.
 - **Back to red.** The break is yours, and code that turned a test red was not a refactor. Fix or revert it, then run only the tests that failed.
 
-**Completion criterion:** covering tests green apart from the stale ones, one `refactor: #<N> refactor` commit on the branch, pushed.
+**Completion criterion:** covering tests green apart from the stale ones, one `refactor` commit on the branch, pushed, or no change to commit.
 
 ## 8. Report
 

@@ -23,6 +23,8 @@ Red CI at entry still halts in step 2, since a branch that starts red is a check
 
 Word every question and report per the `gloss-me` skill.
 
+**Commits.** Make every commit with the commit tool, never with `git commit`. Stage the files, then run `python3 ../helper-skill/commit.py review-diff "<leg>" "<body>"`, where `<leg>` is `work before review`, `smells and records` or `spec drift`. The tool writes the subject and pushes. The subjects named below show each leg's default type. Add `--kind test` or `--kind docs` when the staged change is only tests or only docs. A non-zero exit is a halt.
+
 ## 1. Pin the work
 
 The user starts you with a ticket number. Without one, take it from the branch name, and if the name carries none, ask. Fetch the ticket with `gh issue view <N> --comments`, read as the current Spec in `../helper-skill/ticket-pr.md`. The base is `main` unless the user names another. Then open or reuse the branch's **ticket PR** per the same file. On a branch built in an ordinary session, this is usually where the ticket PR opens.
@@ -136,7 +138,7 @@ Tell the user the drift fixes are in the working tree, name the files with `git 
 
 Write the note per `review-note.md`, and check it against `unslop`. The note carries no gloss blocks, since its reader isn't you.
 
-`git push`, then post it on the ticket PR with `gh pr comment <PR> --body-file <note>`.
+The commit tool pushed every commit it made. When `origin` still lacks commits made by hand before the review, run `git push`. Then post the note on the ticket PR with `gh pr comment <PR> --body-file <note>`.
 
 Never close the issue. Merging the branch closes it.
 

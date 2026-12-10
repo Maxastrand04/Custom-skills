@@ -19,6 +19,7 @@
   "helper-skill/SKILL.md",
   "helper-skill/agents/openai.yaml",
   "helper-skill/ci.py",
+  "helper-skill/commit.py",
   "helper-skill/test-runs.md",
   "helper-skill/ticket-pr.md",
   "helper-skill/ticket-shapes.md",

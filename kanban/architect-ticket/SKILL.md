@@ -187,20 +187,18 @@ If the user abandons the session, this session has staged and committed nothing,
 
 ### 5. Commit
 
-On approval, `git add` exactly the files you wrote or edited this session, each by path. Never `git add -A` or `git add .`, since the user may have unrelated edits open in their editor, and a blanket add sweeps them into the red commit. Then commit on the branch.
+On approval, `git add` exactly the files you wrote or edited this session, each by path. Never `git add -A` or `git add .`, since the user may have unrelated edits open in their editor, and a blanket add sweeps them into the red commit. Then commit and push with the commit tool, resolved from this skill's directory, in place of `git commit` and `git push`.
 
 ```
-<type>: #<N> architect red
-
-Interface and acceptance tests. Red.
-Issue: #<N>
+python3 ../helper-skill/commit.py architect-ticket "architect red" "Interface and acceptance tests. Red.
+Issue: #<N>"
 ```
 
-`<type>` is the ticket title's type, `feat` or `fix`.
+The tool writes the subject, `<type>: #<N> architect red`, where `<type>` is the ticket title's type, `feat` or `fix`. A non-zero exit is a halt.
 
 An amended ADR adds one line per amendment under the body, `Amends ADR-0003: <why, one line>`, since the file itself carries no history.
 
-Then push with `git push -u origin <branch>`, and post one line on the ticket PR with `gh pr comment <PR>`: `Red at <short hash>, <count> acceptance tests failing in <acceptance file>`.
+Then post one line on the ticket PR with `gh pr comment <PR>`: `Red at <short hash>, <count> acceptance tests failing in <acceptance file>`.
 
 ### 6. Confirm
 

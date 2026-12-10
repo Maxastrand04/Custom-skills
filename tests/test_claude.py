@@ -130,6 +130,22 @@ class RunTests(unittest.TestCase):
         self.w.script("implement-ticket", {"result": "none", "denials": [webfetch()]})
         self.assertEqual(self.unlisted(), (WEBFETCH,))
 
+    def test_the_commit_tool_call_is_listed(self):
+        """A station's call to the commit tool by its installed path is covered by the allow list."""
+        tool = Path(__file__).resolve().parent.parent / "kanban/helper-skill/commit.py"
+        self.deny(denial("Bash", command=f"python3 {tool} refactor-ticket refactor tidy"))
+        self.assertEqual(self.unlisted(), ())
+
+    def test_a_plain_git_commit_is_not_an_unlisted_denial(self):
+        """A station's plain `git commit` hits its deny rule, so it never shows as an unlisted call."""
+        self.deny(denial("Bash", command="git commit -m 'feat: #7 implement green'"))
+        self.assertEqual(self.unlisted(), ())
+
+    def test_a_plain_git_push_is_not_an_unlisted_denial(self):
+        """A station's plain `git push` hits its deny rule, so it never shows as an unlisted call."""
+        self.deny(denial("Bash", command="git push -u origin 7-add-widgets"))
+        self.assertEqual(self.unlisted(), ())
+
     def test_a_separator_inside_quotes_does_not_split_the_command(self):
         """A quoted `;` is part of its command, so a listed command stays listed."""
         self.deny(denial("Bash", command='git commit -m "a; b"'))

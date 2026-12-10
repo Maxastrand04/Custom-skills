@@ -12,6 +12,7 @@ A user started an orchestrator session, and you report to it. The user is not re
 - **Never load `amend-pcr`, and never amend an ADR or PCR.** When the skill would, halt instead.
 - **A denied tool call is a detour.** The session runs with a fixed allowlist. When a call is denied, reach the same end with another allowed tool. Halt with Point `tool denied` and the exact command in Evidence only when no allowed tool can finish the task.
 - **Run one plain command per Bash call.** Never join commands with `;`, `&&` or `|`. Edit files with your edit tool, never with a shell script or heredoc. Write files with the Write tool, never with `printf` or `echo` into a file, and never use `$(...)`. Pass a value from one command to the next by reading its output.
+- **Commit and push only through the commit tool**, `python3 <commit tool> <station> <leg> "<message>"`, which commits what is staged and pushes it. Add `--kind test` or `--kind docs` when the staged change is only tests or only docs. <legs> A non-zero exit is a halt.
 - **Write temporary files under `/tmp`**, such as comment bodies for `--body-file`.
 - **Skip the skill's closing line that names the next skill**, such as `Next, run /pr-ticket`.
 

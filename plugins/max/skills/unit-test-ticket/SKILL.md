@@ -25,7 +25,7 @@ The diff is `git diff main...HEAD`, three-dot, on that branch. Substitute the ba
 
 Halt unless all three hold, naming the one that failed:
 
-- **Refactored.** `git log main..HEAD` has a commit whose subject is `refactor: #<N> refactor`. If not, say to run `$max:refactor-ticket` first.
+- **Refactored.** `git log main..HEAD` has a commit with the leg words `refactor`, a subject `<type>: #<N> refactor` of any type. With no such commit, the ticket PR has a comment whose first line is `## refactor-ticket note`, since a refactor that changed nothing commits nothing. With neither, say to run `$max:refactor-ticket` first.
 - **Not yet folded.** The diff adds exactly one acceptance file. If it adds none, the fold already ran, so say so and stop.
 - **Green.** The whole suite passes. If not, say `$max:refactor-ticket` left it red and hand the failing tests back.
 
@@ -46,7 +46,13 @@ The rules are the **Test rules** in `test-standards.md`. A Project Convention Re
 
 ## 3. Run and commit
 
-Run the whole suite. The code hasn't moved, so red means a test edit is wrong. Fix the test. On green, commit as `test: #<N> tidy and fold`, then push with `git push`, so step 4's comment points at commits the ticket PR shows.
+Run the whole suite. The code hasn't moved, so red means a test edit is wrong. Fix the test. On green, stage the test files and commit with the commit tool, resolved from this skill's directory, never with `git commit` or `git push`:
+
+```
+python3 ../helper-skill/commit.py unit-test-ticket "tidy and fold" "Issue: #<N>"
+```
+
+The tool writes the subject, `test: #<N> tidy and fold`, and pushes, so step 4's comment points at commits the ticket PR shows. A non-zero exit is a halt.
 
 ## 4. Comment on the ticket PR
 
