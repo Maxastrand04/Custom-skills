@@ -108,7 +108,7 @@ Each of these is a halt, raised before step 6. Name the test, the evidence, and 
 
 ## 5. Refactor
 
-Shape only, never behaviour. Behaviour includes what callers can observe behind an unchanged signature, such as the order of a returned list, an error message's text, a default value, or timing. Read every changed non-test file against the whole `docs/pcr/` and `docs/adr/` sets and against `../refactor-ticket/code-standards.md`. A record overrides the baseline. Tests are exempt. A diff that needs a new or amended record is the record halt in step 4. The one record this step writes is a found ADR, per `../helper-skill/RECORD-FORMAT.md`, for each fence comment the comment smell moves out of the code. Delete the comment in the same commit.
+Shape only, never behaviour. Behaviour includes what callers can observe behind an unchanged signature, such as the order of a returned list, an error message's text, a default value, or timing. Read every changed non-test file against the whole `docs/pcr/` and `docs/adr/` sets and against `../refactor-ticket/code-standards.md`. A record overrides the baseline. Tests are exempt. Bring every public docstring the diff touched up to `../architect-ticket/docstring-format.md`, and leave the rest alone. A diff that needs a new or amended record is the record halt in step 4. The one record this step writes is a found ADR, per `../helper-skill/RECORD-FORMAT.md`, for each fence comment the comment smell moves out of the code. Delete the comment in the same commit.
 
 Re-run the tests from step 3 plus the neighbouring tests. Back to red means the edit changed behaviour, so revert it. Then commit once:
 
@@ -122,7 +122,7 @@ A found ADR adds `Comment in <file> moved to ADR-NNNN` to the body.
 
 Update `CONTEXT.md` if the branch shifted a domain term and the file exists, and `README.md` only if a contributor now needs to run or configure something new. Fold either into the refactor commit.
 
-**Completion criterion:** every changed non-test file read against `docs/pcr/`, `docs/adr/`, and the baseline, each finding fixed, affected tests green, one commit.
+**Completion criterion:** every changed non-test file read against `docs/pcr/`, `docs/adr/`, and the baseline, every public docstring the diff touched in the docstring format, each finding fixed, affected tests green, one commit.
 
 ## 6. Hand off to pr-ticket
 
