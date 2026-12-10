@@ -23,8 +23,16 @@ A file inside a Skill directory that `SKILL.md` references via a relative path (
 _Avoid_: resource, asset, dependency
 
 **Helper skill**:
-`kanban/helper-skill/`, a Skill that carries files and no instructions. It holds copies of the base **Bundled files** the kanban stations read, `ticket-pr.md`, `RECORD-FORMAT.md` and `ticket-shapes.md`, so the stations work when the base ships as a separate plugin. Nobody can start it. `scripts/sync-helper-skill.py` refreshes the copies from the originals, and a test fails while one differs.
+`kanban/helper-skill/`, a Skill that carries files and no instructions. It owns the **Commit tool** and its **Leg words**. It also holds copies of the base **Bundled files** the kanban stations read, `ticket-pr.md`, `RECORD-FORMAT.md` and `ticket-shapes.md`, so the stations work when the base ships as a separate plugin. Nobody can start it. `scripts/sync-helper-skill.py` refreshes the copies from the originals, and a test fails while one differs.
 _Avoid_: shared folder, common skill
+
+**Commit tool**:
+`kanban/helper-skill/commit.py`, the one way a station commits and pushes on a ticket branch. It takes the station, one of its **Leg words** and a free message, writes the subject `<type>: #<N> <leg words>` itself, commits what is staged and pushes. The station may say the change is tests only or docs only, and the tool trusts it, per ADR-0033. Headless stations are denied plain `git commit` and `git push`. The empty start commit that opens a branch is the one commit made without it.
+_Avoid_: commit script, commit helper
+
+**Leg words**:
+The words after the issue number in a station commit's subject, such as `implement green` or `tidy and fold`. Each station has a fixed list, `LEGS` in the **Commit tool**, and that list is the only one. The **Orchestrator**'s validation and rerun guard and every handoff between stations match leg words and ignore the type.
+_Avoid_: commit tag, leg name
 
 **Install**:
 Creating a symlink from the agent's skill directory so it can load the Skill. Claude Code uses `~/.claude/skills/<name>` and Antigravity uses `~/.gemini/config/skills/<name>`, both pointing to `<category>/<name>/`. Codex uses `~/.agents/skills/<name>`, pointing to generated copies under `.codex-build/skills/<name>/`. Every destination is **flat**. A source edit is live for Claude Code and Antigravity, while Codex needs another installer run to rebuild its copies. The interactive menu removes unticked and **stale** links only when they point into this repo.

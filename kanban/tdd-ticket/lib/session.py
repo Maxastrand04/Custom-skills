@@ -14,11 +14,9 @@ _BLOCK_KEYS = ("Station", "Result", "Step", "Commits", "Point", "Evidence", "Gue
 def prompt(station, issue, branch, step, answers):
     """The prompt from subagent-prompt.md, its placeholders filled."""
     _, wrapper, resume = _PROMPT_FILE.read_text().split("\n---\n")
-    legs = ", ".join(f"`{leg}`" for leg in LEGS.get(station, ()))
-    legs = f"Your leg words are {legs}." if legs else "You have no leg words, so you commit nothing."
     for key, value in (("<station>", station), ("<N>", str(issue)), ("<branch>", branch),
                        ("<project root>", os.getcwd()), ("<commit tool>", str(COMMIT_TOOL)),
-                       ("<legs>", legs)):
+                       ("<legs>", _leg_sentence(station))):
         wrapper = wrapper.replace(key, value)
     parts = [wrapper.strip(), "Option: orchestrated"]
     if step or answers:
@@ -26,6 +24,12 @@ def prompt(station, issue, branch, step, answers):
         parts.append("\n".join([head.replace("<Step>", step),
                                 *(answer.replace("<answer>", a) for a in answers)]))
     return "\n\n".join(parts)
+
+
+def _leg_sentence(station):
+    """The prompt's sentence naming the leg words `station` may commit with."""
+    legs = ", ".join(f"`{leg}`" for leg in LEGS.get(station, ()))
+    return f"Your leg words are {legs}." if legs else "You have no leg words, so you commit nothing."
 
 
 def _block_start(lines):

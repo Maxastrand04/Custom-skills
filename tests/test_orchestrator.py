@@ -673,12 +673,12 @@ class RunRouteTests(unittest.TestCase):
         self.assertEqual([s for s, _ in self.w.stations()],
                          ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"])
 
-    def test_minor_passes_when_execute_opens_the_branch(self):
-        """A minor ticket with no branch yet passes when execute-ticket opens it."""
+    def test_minor_halts_when_execute_writes_the_start_commit(self):
+        """execute-ticket may not write `start`, so a minor run where it opens the branch halts after its rerun."""
         self.w.script("execute-ticket", {"branch": BRANCH})
         outcome = orc.run(N, BRANCH, "minor")
-        self.assertEqual((outcome.status, self.w.stations()), ("done", [
-            ("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")]))
+        self.assertEqual((outcome.status, self.w.stations()), ("halt", [
+            ("execute-ticket", "sonnet"), ("execute-ticket", "opus")]))
 
     def test_minor_stops_when_gh_fails_before_the_branch_exists(self):
         """A failed gh call before a minor branch exists ends as stop and starts no station."""

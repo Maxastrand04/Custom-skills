@@ -73,6 +73,12 @@ _LEG_LABELS = {leg: (_LEG_PHRASES.get(leg, leg), station)
                for station, legs in reversed(LEGS.items()) for leg in legs}
 
 
+def _require_validated(station):
+    """Raises ValueError when `validate` has no checks for `station`."""
+    if station not in _REQUIRED_LEGS:
+        raise ValueError(f"no validation for station {station!r}")
+
+
 def _ticket_number(ticket):
     match = re.fullmatch(r"#?(\d+)", ticket) or re.fullmatch(
         r"https://github\.com/[^/]+/[^/]+/issues/(\d+)/?", ticket)
@@ -864,10 +870,9 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
        `Result` line is `green` or `halt`. A well-formed `halt` block passes
        here and skips every later check, since `run` treats it as a hard stop.
     2. **Commits.** Fetches `origin`. Every one of the station's commits
-       has the subject `<type>: #<issue> <leg words>` with leg words the
-       station may write, and the station's required commits are among them:
-
-       A station may write the leg words `LEGS` lists for it.
+       has the subject `<type>: #<issue> <leg words>` with leg words `LEGS`
+       lists for the station, and the station's required commits are among
+       them:
 
        - implement-ticket: requires `implement green`.
        - refactor-ticket: requires none, since a refactor that changes
@@ -892,8 +897,7 @@ def validate(station: str, issue: int, branch: str, before: str, result: str,
 
     Raises ValueError for a station not listed above.
     """
-    if station not in _REQUIRED_LEGS:
-        raise ValueError(f"no validation for station {station!r}")
+    _require_validated(station)
     failures = []
     block = session.parse_block(result)
     if block is None:
@@ -1002,8 +1006,7 @@ def merge_base(station: str, issue: int, branch: str, acceptance: str | None = N
 
     Raises ValueError for a station `validate` has no checks for.
     """
-    if station not in _REQUIRED_LEGS:
-        raise ValueError(f"no validation for station {station!r}")
+    _require_validated(station)
 
     proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
