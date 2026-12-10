@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Read a commit's CI results from GitHub. No extra packages. Needs `gh`, signed in.
+
+Run it from inside the repo whose CI it reads, as `python3 <skill dir>/ci.py`.
+It reads GitHub through `gh api`, using the commit's check runs, and never
+runs a test itself. See ADR-0031.
+
+    ci.py checks <commit> [--poll SECONDS]
+
+Waits, with no time limit, until no check run on <commit> is still queued or
+in progress, reading again every SECONDS, 30 by default. Then prints one line
+per check run, `<result> <name>`, sorted by name, where <result> is:
+
+    pass     the run concluded `success`
+    fail     it concluded `failure`, `timed_out`, `cancelled`,
+             `action_required` or `startup_failure`
+    skipped  it concluded `skipped` or `neutral`
+
+<commit> is anything `git rev-parse` resolves in the current repo, such as
+`HEAD` or a short sha, and the script sends GitHub the full sha.
+
+Exit codes:
+
+    0  every check run passed or was skipped
+    1  at least one check run failed
+    2  bad arguments, or <commit> doesn't resolve. A message goes to stderr.
+    3  the commit has no check runs at all. Prints nothing and returns at
+       once, without waiting, since a commit CI never ran on has nothing to
+       wait for.
+    4  a `gh` call failed. Stderr names the call and gh's first error line.
+
+    ci.py tests <commit> <name>... [--poll SECONDS]
+
+Waits as `checks` does, then reads the job log of every check run on <commit>
+and prints one line per <name>, in the order given, `<status> <name>`:
+
+    passed   some log line reports the test passing, and none failing
+    failed   some log line reports it failing or erroring
+    missing  no log line reports a result for it
+
+A skipped check run, or one from an app other than GitHub Actions, has no job
+log, so none is read for it.
+
+A <name> is the test as its runner names it: a function or method name such
+as `test_login`, Go's `TestLogin`, or a Jest or Vitest test's title. It may
+carry a `<file>::` prefix, as in `tests/test_auth.py::test_login`, which is
+dropped before matching. A name that two runs report, such as the same test
+in two jobs of a matrix, is failed when any of them failed. The result lines
+it reads are those of:
+
+    unittest -v     `test_login (tests.test_auth.AuthTests.test_login) ... ok`,
+                    `... FAIL`, `... ERROR`, `... skipped`
+    pytest -v       `tests/test_auth.py::test_login PASSED`, `FAILED`, `ERROR`
+    go test -v      `--- PASS: TestLogin`, `--- FAIL: TestLogin`
+    Jest, Vitest    `✓ logs in`, `✕ logs in`, `× logs in`
+
+A skipped test is missing, since nothing asserted it. A runner not listed
+here leaves every name missing.
+
+Exit codes:
+
+    0  it read the logs and printed a line for every name
+    2  bad arguments, no <name>, or <commit> doesn't resolve
+    3  the commit has no check runs, as for `checks`. Prints nothing.
+    4  a `gh` call failed, as for `checks`
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+
+REPO = "repos/{owner}/{repo}"  # `gh api` fills these in from the current repo.
+SKIPPED = ("skipped", "neutral")
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+TIMESTAMP = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+
+
+class GhError(Exception):
+    pass
+
+
+def gh_api(*args):
+    """Return what `gh api <args>` prints, raising GhError when it fails."""
+    call = " ".join(("gh", "api", *args))
+    try:
+        proc = subprocess.run(["gh", "api", *args], capture_output=True,
+                              encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise GhError(f"`{call}` failed: {error}")
+    if proc.returncode:
+        first = next(iter(proc.stderr.strip().splitlines()), f"exit {proc.returncode}")
+        raise GhError(f"`{call}` failed: {first}")
+    return proc.stdout
+
+
+def read_check_runs(sha):
+    path = f"{REPO}/commits/{sha}/check-runs?per_page=100"
+    text = gh_api("--paginate", path).strip()
+    # `--paginate` prints one JSON object per page, back to back.
+    decoder, runs, end = json.JSONDecoder(), [], 0
+    try:
+        while end < len(text):
+            page, end = decoder.raw_decode(text, end)
+            runs += page["check_runs"]
+            while end < len(text) and text[end].isspace():
+                end += 1
+    except (ValueError, KeyError) as error:
+        raise GhError(f"`gh api {path}` printed something unreadable: {error}")
+    return runs
+
+
+def finished_check_runs(sha, poll):
+    """Read the commit's check runs until every one has completed."""
+    while True:
+        runs = read_check_runs(sha)
+        if all(run["status"] == "completed" for run in runs):
+            return runs
+        time.sleep(poll)
+
+
+def result_of(run):
+    if run["conclusion"] == "success":
+        return "pass"
+    return "skipped" if run["conclusion"] in SKIPPED else "fail"
+
+
+def has_job_log(run):
+    app = (run.get("app") or {}).get("slug", "github-actions")
+    return app == "github-actions" and run["conclusion"] != "skipped"
+
+
+def log_lines(run):
+    text = gh_api(f"{REPO}/actions/jobs/{run['id']}/logs")
+    return [ANSI.sub("", TIMESTAMP.sub("", line)).rstrip() for line in text.splitlines()]
+
+
+def result_patterns(name):
+    """Regexes matching a runner's result line for `name`, each capturing the result."""
+    test = re.escape(re.sub(r"^[^\s:]+::(?:\w+::)*", "", name))
+    pytest_id = rf"[^\s\[]+::{test}(?:\[.*\])?"
+    unittest_id = rf"{test} \([\w.]+\)(?: \(.*\))?"
+    return [re.compile(pattern) for pattern in (
+        rf"^\s*{unittest_id} \.\.\. (ok|FAIL|ERROR)$",
+        rf"^(FAIL|ERROR): {unittest_id}$",
+        rf"^{pytest_id}\s+(PASSED|FAILED|ERROR)\b",
+        # pytest-xdist and the short summary put the result first.
+        rf"^(?:\[gw\d+\]\s+\[\s*\d+%\]\s+)?(PASSED|FAILED|ERROR)\s+{pytest_id}(?:\s|$)",
+        rf"^\s*--- (PASS|FAIL): {test}(?:\s|$)",
+        rf"^\s*([✓✔✕×])\s+(?:.* > )?{test}(?:\s+\(?\d+(?:\.\d+)?\s*m?s\)?)?$",
+    )]
+
+
+def unittest_docstring_results(name, lines):
+    """unittest -v splits a documented test: its id on one line, `<docstring> ... ok` on the next."""
+    bare = re.escape(re.sub(r"^[^\s:]+::(?:\w+::)*", "", name))
+    header = re.compile(rf"^\s*{bare} \([\w.]+\)(?: \(.*\))?$")
+    for line, following in zip(lines, lines[1:]):
+        if header.match(line):
+            result = re.search(r" \.\.\. (ok|FAIL|ERROR)$", following)
+            if result:
+                yield result.group(1)
+
+
+def status_of(name, logs):
+    patterns = result_patterns(name)
+    results = set()
+    for lines in logs:
+        results.update(unittest_docstring_results(name, lines))
+        for line in lines:
+            results.update(match.group(1) for match in (p.match(line) for p in patterns) if match)
+    if results & {"FAIL", "FAILED", "ERROR", "✕", "×"}:
+        return "failed"
+    return "passed" if results else "missing"
+
+
+def seconds(text):
+    value = float(text)
+    if value < 0:
+        raise ValueError(text)
+    return value
+
+
+def parse_args(argv):
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("commit")
+    parser = argparse.ArgumentParser(prog="ci.py", description="Read a commit's CI results.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    checks = commands.add_parser("checks", parents=[common], help="Result of each check run")
+    tests = commands.add_parser("tests", parents=[common], help="Result of each named test")
+    tests.add_argument("names", nargs="+", metavar="name")
+    for command in (checks, tests):
+        command.add_argument("--poll", type=seconds, default=30, metavar="SECONDS")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    """Run the command line above on `argv`, `sys.argv[1:]` when None, and return its exit code."""
+    try:
+        args = parse_args(argv)
+    except SystemExit as exit_:
+        return exit_.code
+    resolved = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{args.commit}^{{commit}}"],
+        capture_output=True, text=True)
+    if resolved.returncode:
+        print(f"error: {args.commit} doesn't resolve to a commit", file=sys.stderr)
+        return 2
+    try:
+        runs = finished_check_runs(resolved.stdout.strip(), args.poll)
+        if not runs:
+            return 3
+        if args.command == "checks":
+            for run in sorted(runs, key=lambda run: run["name"]):
+                print(result_of(run), run["name"])
+            return 1 if any(result_of(run) == "fail" for run in runs) else 0
+        logs = [log_lines(run) for run in runs if has_job_log(run)]
+        for name in args.names:
+            print(status_of(name, logs), name)
+        return 0
+    except GhError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 4
+
+
+if __name__ == "__main__":
+    sys.exit(main())

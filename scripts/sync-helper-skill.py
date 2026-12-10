@@ -11,6 +11,8 @@ ORIGINALS = {
     "ticket-pr.md": ROOT / "kanban" / "pr-ticket" / "ticket-pr.md",
     "RECORD-FORMAT.md": ROOT / "kanban" / "grill-docs" / "RECORD-FORMAT.md",
     "ticket-shapes.md": ROOT / "kanban" / "new-ticket" / "ticket-shapes.md",
+    "ci.py": ROOT / "kanban" / "pr-ticket" / "ci.py",
+    "test-runs.md": ROOT / "kanban" / "pr-ticket" / "test-runs.md",
 }
 
 
