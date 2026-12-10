@@ -714,11 +714,12 @@ def run(issue: int, branch: str, level: str, resume: Resume | None = None,
     its first start time. A "stop" before the first station sends nothing.
     Sending never changes how the run goes, and the run reads nothing back.
 
-    The run posts nothing on GitHub itself and reads no decisions comment. It
-    writes no state file and never writes `settings`. Never raises for a
-    station's failure; a crash, a missing result block or a spent cap is a
-    failed validation. A failed `gh` call while measuring a branch that
-    doesn't exist yet ends it as "stop".
+    Outside calling `setup` on a "minor" run when `origin/<branch>` does not
+    exist yet, the run posts nothing on GitHub itself and reads no decisions
+    comment. It writes no state file and never writes `settings`. Never raises
+    for a station's failure; a crash, a missing result block or a spent cap is
+    a failed validation. A failed `setup` or `gh` call before a station starts
+    ends it as "stop".
     """
     denied: dict[str, tuple[str, ...]] = {}
     outcome = _run(issue, branch, level, resume, acceptance, settings, denied)
@@ -749,7 +750,12 @@ def _run(issue, branch, level, resume, acceptance, settings, denied):
     proc = github.git("fetch", "-q", "origin")
     if proc.returncode:
         return Outcome(status="stop", point=f"git fetch failed: {github.first_line(proc.stderr)}")
-    if resume is None and level != "minor":
+    if resume is None and level == "minor":
+        if github.git("rev-parse", "--verify", "-q", f"origin/{branch}").returncode:
+            error = setup(issue, branch)
+            if error:
+                return Outcome(status="stop", point=error)
+    elif resume is None:
         head = github.git("log", "-1", "--format=%s", f"origin/{branch}").stdout.strip()
         if not re.fullmatch(rf"\w+: #{issue} architect red", head):
             return Outcome(status="stop",

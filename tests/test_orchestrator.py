@@ -255,6 +255,9 @@ json.dump(w, open(path, "w"))
 def git(*args):
     subprocess.run(["git", *args], check=True, capture_output=True)
 
+if action.get("checkout"):
+    git("fetch", "-q", "origin")
+    git("checkout", "-q", action["checkout"])
 if action.get("branch"):
     git("checkout", "-q", "-b", action["branch"])
     git("commit", "-q", "--allow-empty", "-m", f"chore: #{n} start")
@@ -403,7 +406,7 @@ class World:
         self.state = {
             "issue": {"number": N, "title": "feat: Add widgets", "body": SPEC_BODY, "state": "OPEN",
                       "labels": [{"name": "ticket:task"}, {"name": "effort:major"}], "comments": []},
-            "prs": {BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL, "baseRefName": "main"}]},
+            "prs": {BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL, "baseRefName": "main", "comments": []}]},
             "checks": {"*": PASS},
             "claude": {},
             "calls": {},
@@ -683,12 +686,25 @@ class RunRouteTests(unittest.TestCase):
         self.assertEqual([s for s, _ in self.w.stations()],
                          ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"])
 
-    def test_minor_halts_when_execute_writes_the_start_commit(self):
-        """execute-ticket may not write `start`, so a minor run where it opens the branch halts after its rerun."""
-        self.w.script("execute-ticket", {"branch": BRANCH})
+    def test_minor_runs_setup_from_default_branch_when_branch_is_missing(self):
+        """A minor run with no branch yet runs setup off origin/main, not the working branch, then finishes."""
+        self.w.set(prs={})
+        self.w.git("checkout", "-q", "-b", "other-work")
+        self.w.write({"unrelated.txt": "stay off ticket branch\n"})
+        self.w.commit("chore: unrelated local work")
+        self.w.script("execute-ticket", {"checkout": BRANCH})
         outcome = orc.run(N, BRANCH, "minor")
-        self.assertEqual((outcome.status, self.w.stations()), ("halt", [
-            ("execute-ticket", "sonnet"), ("execute-ticket", "opus")]))
+        self.assertEqual((outcome.status, self.w.stations()), ("done", [
+            ("execute-ticket", "sonnet"), ("review-diff", "opus"), ("pr-ticket", "sonnet")]))
+        subjects = self.w.git("log", "--reverse", "--format=%s", f"origin/main..origin/{BRANCH}").splitlines()
+        self.assertEqual(subjects, [f"chore: #{N} start", f"test: #{N} red", f"feat: #{N} green"])
+
+    def test_minor_skips_setup_when_branch_exists(self):
+        """A minor run whose branch already exists on origin does not run setup again."""
+        self.w.branch()
+        outcome = orc.run(N, BRANCH, "minor")
+        self.assertEqual(outcome.status, "done")
+        self.assertFalse(any("pr create" in line for line in self.w.gh_calls()))
 
     def test_minor_stops_when_gh_fails_before_the_branch_exists(self):
         """A failed gh call before a minor branch exists ends as stop and starts no station."""
@@ -3014,7 +3030,7 @@ class PaneUpdateTests(unittest.TestCase):
 
     def test_the_first_update_on_minor_shows_execute_running(self):
         """When execute-ticket starts on minor, it is the first station and running."""
-        self.w.script("execute-ticket", {"branch": BRANCH})
+        self.w.branch()
         self.w.run("minor")
         self.assertEqual(states(self.snapshots()[0]), expected(MINOR, 0))
 
