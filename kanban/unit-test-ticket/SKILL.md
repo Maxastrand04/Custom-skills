@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # unit-test-ticket
 
-The second of the two sessions that make up the refactor leg of **red-green-refactor**. `refactor-ticket` settled the code: the acceptance tests are true to the ticket, the suite is green, and the refactor is committed. The **acceptance file** is the one test file `architect-ticket` wrote for this ticket. Under that green you fold it into the unit suite, then tidy the tests around it.
+The second of the two sessions that make up the refactor leg of **red-green-refactor**. `refactor-ticket` settled the code: the acceptance tests are true to the ticket, every test passes except the stale ones it left red, and the refactor is committed. The **acceptance file** is the one test file `architect-ticket` wrote for this ticket. You settle the stale tests, fold the acceptance file into the unit suite, then tidy the tests around it.
 
 **Fold** means every acceptance test ends as an ordinary unit test or is gone. A folded test sits in the test file of the module it exercises, in that file's naming and fixture style, and nothing in it points back at this ticket: no ticket number, no acceptance wording, no fixture shared only with other acceptance tests. Before you place, name or keep an acceptance test, ask whether someone reading that module's tests could tell it came from this ticket. If they could, it is not folded.
 
@@ -34,7 +34,7 @@ Halt unless all three hold, naming the one that failed:
 
 - **Refactored.** `git log main..HEAD` has a commit whose subject is `refactor: #<N> refactor`. If not, say to run `/refactor-ticket` first.
 - **Not yet folded.** The diff adds exactly one acceptance file. If it adds none, the fold already ran, so say so and stop.
-- **Only stale tests red.** Every failing test is on the stale list. A failing test that isn't, or a failing check `ci.py failed` lists no test for, is a code break: the code is wrong, and you never edit code. Halt, name each such test or check, and say `/refactor-ticket` left it red.
+- **Only stale tests red.** Every failing test is on the stale list. A failing test that isn't, or a `check: <name>` line from `ci.py failed`, is a code break: the code is wrong, and you never edit code. Halt, name each such test or check, and say `/refactor-ticket` left it red.
 
 The **module scope** is every non-test source file the diff changes, plus each one's module test file.
 

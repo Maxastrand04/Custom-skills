@@ -69,7 +69,7 @@ With their go-ahead, fix the tests and run the acceptance file:
 `implement-ticket` ran only the acceptance file, so CI's run on its head is the first time the ticket met every test written before it. Read that run, and run no tests to learn it:
 
 1. Follow **Read CI at entry** in `../helper-skill/test-runs.md`. `ci.py checks HEAD` waits with no time limit while checks run.
-2. On exit 1, run `python3 ../helper-skill/ci.py failed HEAD` for the failing tests. A failing check it lists no test for, such as lint, is a regression in its own right, so fix it with the rest.
+2. On exit 1, run `python3 ../helper-skill/ci.py failed HEAD` for the failing tests. A `check: <name>` line is a failing check whose log names no test, such as lint. It is a regression in its own right, so fix it with the rest.
 3. On exit 3, CI ran nothing. Run the whole suite once, now, in its place. That is this station's one full-suite run.
 
 Every failing test outside the acceptance file is one of two things, and the acceptance file tells them apart:

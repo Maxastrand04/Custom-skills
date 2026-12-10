@@ -601,10 +601,10 @@ class FailedTests(CIWorld):
         self.logged("[gw0] [ 50%] FAILED tests/test_auth.py::test_login")
         self.assertEqual(self.listed(), ["tests/test_auth.py::test_login"])
 
-    def test_a_pytest_collection_error_names_no_test(self):
-        """A file pytest can't collect has no test to list."""
+    def test_a_pytest_collection_error_lists_its_check(self):
+        """A file pytest can't collect names no test, so its failing check is listed instead."""
         self.logged("ERROR tests/test_auth.py - ImportError: no module")
-        self.assertEqual(self.listed(), [])
+        self.assertEqual(self.listed(), ["check: test"])
 
     def test_a_failing_go_test_is_listed(self):
         """A go test -v `--- FAIL:` line lists the test by name."""
@@ -677,11 +677,18 @@ class FailedTests(CIWorld):
         proc = self.failed()
         self.assertEqual((proc.returncode, proc.stdout), (0, ""))
 
-    def test_a_failing_check_that_names_no_test_exits_zero(self):
-        """A failing lint job whose log names no failed test adds no line and exits 0."""
+    def test_a_failing_check_that_names_no_test_is_listed_as_a_check(self):
+        """A failing lint job whose log names no failed test is listed by its check name, exiting 1."""
         self.logged("src/a.py:3:1: F401 'os' imported but unused", runs=[run("lint", "failure")])
         proc = self.failed()
-        self.assertEqual((proc.returncode, proc.stdout), (0, ""))
+        self.assertEqual((proc.returncode, self.lines(proc)), (1, ["check: lint"]))
+
+    def test_a_check_naming_no_test_is_listed_after_another_checks_tests(self):
+        """A failing check that names no test is listed after the tests other checks name."""
+        self.world({self.sha: [[run("test", "failure", job=1), run("lint", "failure", job=2)]]},
+                   logs={1: log("test_a (t.T.test_a) ... FAIL"),
+                         2: log("src/a.py:3:1: F401 'os' imported but unused")})
+        self.assertEqual(self.listed(), ["t.T.test_a", "check: lint"])
 
     def test_a_skipped_run_has_no_log_to_read(self):
         """A skipped check run's log is never asked for."""
@@ -693,13 +700,13 @@ class FailedTests(CIWorld):
         """A cancelled check run's log is never asked for."""
         self.logged("test_a (t.T.test_a) ... FAIL",
                     runs=[run("test", "failure"), run("publish", "cancelled", job=2)])
-        self.assertEqual(self.listed(), ["t.T.test_a"])
+        self.assertEqual(self.listed(), ["t.T.test_a", "check: publish"])
 
     def test_another_apps_run_has_no_log_to_read(self):
         """A check run from an app other than GitHub Actions has no log asked for."""
         self.logged("test_a (t.T.test_a) ... FAIL",
                     runs=[run("test", "failure"), run("coverage", "failure", job=2, app="codecov")])
-        self.assertEqual(self.listed(), ["t.T.test_a"])
+        self.assertEqual(self.listed(), ["t.T.test_a", "check: coverage"])
 
     def test_waits_for_runs_to_finish_before_reading_logs(self):
         """A run still in progress is waited on, then its finished log is read."""

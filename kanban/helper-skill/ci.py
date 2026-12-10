@@ -76,13 +76,14 @@ first. Each line is the test as its runner names it:
     go test -v      `TestLogin`
     Jest, Vitest    `logs in`
 
-A failing check whose log reports no failed test, such as a lint job, adds no
-line. Read `checks` for those.
+After the tests, it prints `check: <name>` for each failing check whose own log
+reports no failed test, such as a lint job, or that has no log to read, sorted.
+A failing check that reports a failed test adds only its tests.
 
 Exit codes:
 
-    0  no log reports a failed test. Prints nothing.
-    1  at least one test failed, and every one is printed
+    0  no test and no check failed. Prints nothing.
+    1  at least one test or check failed, and every one is printed
     2  bad arguments, or <commit> doesn't resolve
     3  the commit has no check runs, as for `checks`. Prints nothing.
     4  a `gh` call failed, as for `checks`
@@ -248,6 +249,17 @@ def _failed_tests(lines):
                 yield match.group(1)
 
 
+def _failures(runs):
+    """Every failed test in the runs' logs, sorted, then `check: <name>` for each failing run naming none."""
+    tests, checks = set(), set()
+    for run in runs:
+        named = set(_failed_tests(_log_lines(run))) if _has_job_log(run) else set()
+        tests |= named
+        if _result_of(run) == "fail" and not named:
+            checks.add(run["name"])
+    return [*sorted(tests), *(f"check: {name}" for name in sorted(checks))]
+
+
 def _seconds(text):
     value = float(text)
     if value < 0:
@@ -289,12 +301,12 @@ def main(argv=None):
             for run in sorted(runs, key=lambda run: run["name"]):
                 print(_result_of(run), run["name"])
             return 1 if any(_result_of(run) == "fail" for run in runs) else 0
-        logs = [_log_lines(run) for run in runs if _has_job_log(run)]
         if args.command == "failed":
-            failures = sorted({test for lines in logs for test in _failed_tests(lines)})
-            for test in failures:
-                print(test)
+            failures = _failures(runs)
+            for failure in failures:
+                print(failure)
             return 1 if failures else 0
+        logs = [_log_lines(run) for run in runs if _has_job_log(run)]
         for name in args.names:
             print(_status_of(name, logs), name)
         return 0
