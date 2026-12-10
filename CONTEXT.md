@@ -79,7 +79,7 @@ What `architect-ticket` leaves behind and the only handoff between it and `imple
 _Avoid_: plan, spec branch, scaffold, skeleton
 
 **Public interface**:
-The names, parameters, return values, and exceptions of every entry point a change adds or alters, each with a docstring in the **Docstring format**. Settled with the user in `architect-ticket`'s grill, written into the source files as stubs, and frozen from that point: `implement-ticket` may not rename, reorder, add, or drop one. Everything behind it, meaning helpers, control flow, data structures, and private modules, is the implementer's call and needs no approval.
+The names, parameters, return values, and raised exceptions of every entry point a change adds or alters, each with what it means to the caller. A change is an interface change only when the caller's code would have to change with it: a name, a parameter, what the return value is, or which exceptions are raised. A behaviour change that keeps the entry point's reason and those four is not one, even when it rewords the docstring. The docstring follows the **Docstring format**, summarises the interface for a caller and binds nothing; the **Acceptance tests** hold the behaviour. Settled with the user in `architect-ticket`'s grill, written into the source files as stubs, and frozen from that point: `implement-ticket` may not rename, reorder, add, or drop one. Everything behind it, meaning helpers, control flow, data structures, and private modules, is the implementer's call and needs no approval.
 _Avoid_: API, contract surface, signature list
 
 **Acceptance test**:
