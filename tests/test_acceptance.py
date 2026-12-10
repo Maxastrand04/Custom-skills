@@ -294,6 +294,14 @@ class HeadlessDenialTests(unittest.TestCase):
         """A station's call to the commit tool by its installed path is covered by the allow list."""
         self.assertEqual(self.denied(TOOL_CALL), ())
 
+    def test_a_plain_git_commit_is_not_an_unlisted_denial(self):
+        """A station's plain `git commit` hits its deny rule, so it never shows as an unlisted call."""
+        self.assertEqual(self.denied("git commit -m 'feat: #7 implement green'"), ())
+
+    def test_a_plain_git_push_is_not_an_unlisted_denial(self):
+        """A station's plain `git push` hits its deny rule, so it never shows as an unlisted call."""
+        self.assertEqual(self.denied("git push -u origin 7-add-widgets"), ())
+
 
 class StationPromptTests(unittest.TestCase):
     def prompt(self, station):
