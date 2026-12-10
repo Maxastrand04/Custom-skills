@@ -513,6 +513,9 @@ type Pane = {
   /** The mailbox file this session set, and the timer that reads it. */
   inbox?: string
   mailTimer?: { cancel: () => void }
+  /** The id of the latest session to open a mailbox, and of the one it took over from. */
+  session?: string
+  replacedSession?: string
   /** The orchestrator's background task id, while its run is watched. */
   taskId?: string
   /** The view the person flipped to; undefined follows whether the pane holds stations. */
@@ -726,14 +729,22 @@ async function writeDecision($: Engine, pane: Pane, id: number | undefined, deci
 
 /**
  * Sets this session's mailbox in the environment and starts reading it every second. Any file
- * already there is deleted. A failure, a refused `$.env.set` included, leaves the pane without
+ * already there is deleted. A mailbox another session left open is closed first, as its
+ * `session.end` would. A failure, a refused `$.env.set` included, leaves the pane without
  * updates and reading no file, and raises nothing.
  */
 async function openMailbox($: Engine, pane: Pane): Promise<void> {
   try {
     const env = (await $.process.hookEnv()) as Record<string, string | undefined>
     const dir = env.CLAUDE_PLUGIN_DATA ?? '/tmp/ticket-pane'
-    const path = `${dir}/inbox-${env.CLAUDE_CODE_SESSION_ID ?? 'session'}.json`
+    const session = env.CLAUDE_CODE_SESSION_ID ?? 'session'
+    const path = `${dir}/inbox-${session}.json`
+    const previous = pane.session
+    pane.session = session
+    if (previous !== undefined && previous !== session) {
+      pane.replacedSession = previous
+      await closeMailbox($, pane)
+    }
     pane.mailTimer?.cancel()
     pane.mailTimer = undefined
     const { deny } = await $.env.set('TICKET_PANE_INBOX', path)
@@ -939,7 +950,8 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    await closeMailbox($, pane)
+    // A replaced session's mailbox was closed when the new one took over.
+    if (e.sessionId !== pane.replacedSession) await closeMailbox($, pane)
     if (e.reason === 'clear' && pane.shown) {
       stop(pane)
       await $.ui.close({ id: PANE_ID }).catch(() => undefined)

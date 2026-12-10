@@ -1314,6 +1314,22 @@ test("the new session's start deletes the old session's mailbox file", async ($,
   expect(w.files.has(old)).toBe(false)
 })
 
+test('the new mailbox is read when the old session ends before the new one starts', async ($, on) => {
+  const w = await opened($, on)
+  await endPrevious($)
+  await startNext($, w)
+  await deliver(w, update(1))
+  expect(w.files.has(inbox(w))).toBe(false)
+})
+
+test('a session that ends having opened no mailbox raises nothing', async ($, on) => {
+  const w = world(on)
+  w.isEnvDenied = true
+  await start($)
+  await $.session.end({ reason: 'logout', sessionId: 'session-1' })
+  expect(w.toasts).toEqual([])
+})
+
 // Before the first update
 
 test('the progress view before any update shows no stations', async ($, on) => {
