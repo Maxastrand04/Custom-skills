@@ -158,26 +158,58 @@ class GuidanceTests(unittest.TestCase):
         """The session guidance tells a station to reach the same end with another tool when a call is denied."""
         self.assertIn("When a call is denied, reach the same end with another tool", guidance())
 
-    def test_names_glob_and_grep_among_tools_it_may_use(self):
-        """A station session's guidance names Glob and Grep under the tools it may use, not under writable folders."""
-        text = guidance()
-        tools_section = text.split("Tools you may use:\n", 1)[1].split("\n\n", 1)[0]
-        change_section = text.split("Folders you may change:\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("Glob", tools_section)
-        self.assertIn("Grep", tools_section)
-        self.assertNotIn("Glob", change_section)
-        self.assertNotIn("Grep", change_section)
+    def section(self, heading):
+        return guidance().split(f"{heading}\n", 1)[1].split("\n\n", 1)[0]
 
-    def test_names_glob_and_grep_as_the_way_to_find_files_and_text(self):
-        """A station session's guidance names Glob for finding files and Grep for searching text."""
-        text = guidance()
-        self.assertIn("find files with Glob", text)
-        self.assertIn("search text with Grep", text)
+    def test_names_glob_among_tools_it_may_use(self):
+        """A station session's guidance names Glob under the tools it may use."""
+        self.assertIn("Glob", self.section("Tools you may use:"))
 
-    def test_names_secret_locations_as_off_limits(self):
-        """A station session's guidance names the secret locations as off limits."""
+    def test_names_grep_among_tools_it_may_use(self):
+        """A station session's guidance names Grep under the tools it may use."""
+        self.assertIn("Grep", self.section("Tools you may use:"))
+
+    def test_leaves_glob_out_of_the_writable_folders(self):
+        """A station session's guidance doesn't name Glob under writable folders."""
+        self.assertNotIn("Glob", self.section("Folders you may change:"))
+
+    def test_leaves_grep_out_of_the_writable_folders(self):
+        """A station session's guidance doesn't name Grep under writable folders."""
+        self.assertNotIn("Grep", self.section("Folders you may change:"))
+
+    def test_names_glob_as_the_way_to_find_files(self):
+        """A station session's guidance names Glob for finding files."""
+        self.assertIn("find files with Glob", guidance())
+
+    def test_names_grep_as_the_way_to_search_text(self):
+        """A station session's guidance names Grep for searching text."""
+        self.assertIn("search text with Grep", guidance())
+
+    def line_for(self, command):
+        lines = [line for line in guidance().splitlines() if line.startswith(f"- `{command}`: use")]
+        self.assertEqual(len(lines), 1, f"no deny line for {command}")
+        return lines[0]
+
+    def test_plain_git_commit_is_denied_naming_the_tool(self):
+        """The guidance lists `git commit` as denied, with the commit tool to use instead."""
+        self.assertIn("commit.py", self.line_for("git commit"))
+
+    def test_plain_git_push_is_denied_naming_the_tool(self):
+        """The guidance lists `git push` as denied, with the commit tool to use instead."""
+        self.assertIn("commit.py", self.line_for("git push"))
+
+    def test_the_commit_tool_is_an_allowed_command(self):
+        """The guidance names the commit tool among the Bash commands a station may run."""
+        allowed = guidance().split("Bash commands you may run")[1].split("\n\n")[0]
+        self.assertIn("commit.py", allowed)
+
+    def test_says_secret_locations_are_off_limits(self):
+        """A station session's guidance says secret locations are off limits."""
+        self.assertIn("off limits", guidance())
+
+    def test_names_every_secret_location(self):
+        """A station session's guidance names each secret location."""
         text = guidance()
-        self.assertIn("off limits", text)
         for location in ("~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", ".env"):
             with self.subTest(location=location):
                 self.assertIn(location, text)
@@ -187,11 +219,17 @@ class SearchAndSecretRuleTests(unittest.TestCase):
     def test_glob_is_allowed_in_the_project(self):
         """The stations' allow list includes Glob limited to the project folder."""
         self.assertIn("Glob(./**)", permissions.ALLOWED_TOOLS)
+
+    def test_glob_is_not_allowed_everywhere(self):
+        """The stations' allow list never includes Glob without a folder."""
         self.assertNotIn("Glob", permissions.ALLOWED_TOOLS)
 
     def test_grep_is_allowed_in_the_project(self):
         """The stations' allow list includes Grep limited to the project folder."""
         self.assertIn("Grep(./**)", permissions.ALLOWED_TOOLS)
+
+    def test_grep_is_not_allowed_everywhere(self):
+        """The stations' allow list never includes Grep without a folder."""
         self.assertNotIn("Grep", permissions.ALLOWED_TOOLS)
 
     def test_secret_folders_are_denied_for_every_search_and_read_tool(self):
@@ -226,6 +264,17 @@ class AllowedCommandTests(unittest.TestCase):
         for command in ("git -C sub status", "git -C sub ls-tree HEAD"):
             with self.subTest(command=command):
                 self.assertFalse(allowed_without_asking(command))
+
+    def test_a_station_may_read_one_comment_by_its_id(self):
+        """The allow list covers reading a single issue comment, such as the decisions comment."""
+        self.assertTrue(allowed_without_asking("gh api -X GET repos/o/r/issues/comments/42 --jq .body"))
+
+    def test_a_station_may_run_the_commit_tool_through_the_skills_folder(self):
+        """The allow list covers the commit tool named by `~` and by the expanded home folder."""
+        installed = "~/.claude/skills/helper-skill/commit.py"
+        for path in (installed, os.path.expanduser(installed)):
+            with self.subTest(path=path):
+                self.assertTrue(allowed_without_asking(f"python3 {path} refactor-ticket refactor tidy"))
 
     def test_an_inline_script_stays_denied(self):
         """No allow rule covers an interpreter running an inline or piped script, so it still halts."""

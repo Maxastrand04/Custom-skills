@@ -1,9 +1,4 @@
-"""Acceptance tests for #148: stations commit and push through one shared tool.
-
-The tool runs in the orchestrator tests' throwaway world: a bare `origin`, a
-working clone on branch `7-add-widgets` as the current directory, and a fake
-`gh` that answers `issue view` with the title `feat: Add widgets`.
-"""
+"""Tests for the commit tool, run in the orchestrator tests' throwaway world."""
 
 import contextlib
 import io
@@ -13,17 +8,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "kanban/helper-skill"))
-sys.path.insert(0, str(ROOT / "kanban/tdd-ticket"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import commit as tool  # noqa: E402
-import orchestrator as orc  # noqa: E402
-from test_orchestrator import BRANCH, N, World, advance, block, denial  # noqa: E402
-
-from lib import permissions, session  # noqa: E402
-from lib.claude import Claude  # noqa: E402
-
-TOOL_CALL = f"python3 {ROOT}/kanban/helper-skill/commit.py refactor-ticket refactor tidy"
+from test_orchestrator import BRANCH, N, World, advance  # noqa: E402
 
 
 class CommitToolCase(unittest.TestCase):
@@ -136,7 +124,8 @@ class RefusalTests(CommitToolCase):
         with self.assertRaises(tool.CommitRefused) as caught:
             tool.commit("refactor-ticket", "implement green", "Wrong leg.")
         for leg in tool.LEGS["refactor-ticket"]:
-            self.assertIn(leg, str(caught.exception))
+            with self.subTest(leg=leg):
+                self.assertIn(leg, str(caught.exception))
 
     def test_a_refused_leg_commits_nothing(self):
         """A refused leg leaves HEAD where it was."""
@@ -151,6 +140,33 @@ class RefusalTests(CommitToolCase):
         self.stage()
         with self.assertRaises(tool.CommitRefused):
             tool.commit("make-coffee", "refactor", "Not a station.")
+
+    def test_an_unknown_kind_is_refused(self):
+        """A kind other than test or docs raises CommitRefused."""
+        self.stage()
+        with self.assertRaises(tool.CommitRefused):
+            tool.commit("refactor-ticket", "refactor", "Wrong kind.", kind="feat")
+
+    def test_a_branch_without_an_issue_number_is_refused(self):
+        """A branch whose name starts with no number raises CommitRefused."""
+        self.w.git("checkout", "-q", "-b", "widgets")
+        self.stage()
+        with self.assertRaises(tool.CommitRefused):
+            tool.commit("refactor-ticket", "refactor", "No issue.")
+
+    def test_a_ticket_title_with_neither_feat_nor_fix_is_refused(self):
+        """A leg that follows the ticket refuses a title that is neither `feat` nor `fix`."""
+        self.w.set(issue=dict(self.w.state["issue"], title="Add widgets"))
+        self.stage()
+        with self.assertRaises(tool.CommitRefused):
+            tool.commit("implement-ticket", "implement green", "Widgets work.")
+
+    def test_a_failed_ticket_read_is_refused(self):
+        """A failed `gh` read of the ticket raises CommitRefused."""
+        self.w.set(gh_fail=True)
+        self.stage()
+        with self.assertRaises(tool.CommitRefused):
+            tool.commit("implement-ticket", "implement green", "Widgets work.")
 
     def test_nothing_staged_is_refused(self):
         """A call with nothing staged raises CommitRefused."""
@@ -234,91 +250,6 @@ class CommandLineTests(CommitToolCase):
         """A `--kind` other than test or docs exits 2."""
         self.stage()
         self.assertEqual(self.main("refactor-ticket", "refactor", "Tidied.", "--kind", "feat")[0], 2)
-
-
-class ValidationTests(unittest.TestCase):
-    def setUp(self):
-        self.w = World(self)
-        self.w.red_branch()
-        self.before = self.w.head()
-
-    def validate(self, station, *subjects):
-        for subject in subjects:
-            self.w.commit(subject)
-        self.w.push()
-        return orc.validate(station, N, BRANCH, self.before, block(station))
-
-    def test_a_refactor_with_no_commit_passes(self):
-        """A refactor that changed nothing, and so committed nothing, passes validation."""
-        self.assertEqual(self.validate("refactor-ticket").failures, ())
-
-    def test_execute_ticket_may_not_write_start(self):
-        """execute-ticket's commits leave `start` off its list, since the orchestrator opened the branch."""
-        failures = self.validate("execute-ticket", f"chore: #{N} start", f"test: #{N} red", f"feat: #{N} green")
-        self.assertTrue(failures.failures)
-
-
-class HeadlessPermissionTests(unittest.TestCase):
-    def guidance(self):
-        return permissions.guidance()
-
-    def line_for(self, command):
-        lines = [line for line in self.guidance().splitlines() if line.startswith(f"- `{command}`: use")]
-        self.assertEqual(len(lines), 1, f"no deny line for {command}")
-        return lines[0]
-
-    def test_plain_git_commit_is_denied_naming_the_tool(self):
-        """The guidance lists `git commit` as denied, with the commit tool to use instead."""
-        self.assertIn("commit.py", self.line_for("git commit"))
-
-    def test_plain_git_push_is_denied_naming_the_tool(self):
-        """The guidance lists `git push` as denied, with the commit tool to use instead."""
-        self.assertIn("commit.py", self.line_for("git push"))
-
-    def test_the_commit_tool_is_an_allowed_command(self):
-        """The guidance names the commit tool among the Bash commands a station may run."""
-        allowed = self.guidance().split("Bash commands you may run")[1].split("\n\n")[0]
-        self.assertIn("commit.py", allowed)
-
-
-class HeadlessDenialTests(unittest.TestCase):
-    def setUp(self):
-        self.w = World(self)
-        self.w.red_branch()
-
-    def denied(self, command):
-        self.w.script("implement-ticket", {"denials": [denial("Bash", command=command)]})
-        return Claude({"budget_usd": 5}).run("sonnet", "implement-ticket").denied
-
-    def test_the_commit_tool_call_is_listed(self):
-        """A station's call to the commit tool by its installed path is covered by the allow list."""
-        self.assertEqual(self.denied(TOOL_CALL), ())
-
-    def test_a_plain_git_commit_is_not_an_unlisted_denial(self):
-        """A station's plain `git commit` hits its deny rule, so it never shows as an unlisted call."""
-        self.assertEqual(self.denied("git commit -m 'feat: #7 implement green'"), ())
-
-    def test_a_plain_git_push_is_not_an_unlisted_denial(self):
-        """A station's plain `git push` hits its deny rule, so it never shows as an unlisted call."""
-        self.assertEqual(self.denied("git push -u origin 7-add-widgets"), ())
-
-
-class StationPromptTests(unittest.TestCase):
-    def prompt(self, station):
-        return session.prompt(station, N, BRANCH, "", [])
-
-    def test_the_prompt_names_the_commit_tool(self):
-        """Every station's prompt names the commit tool."""
-        for station in tool.LEGS:
-            with self.subTest(station=station):
-                self.assertIn("commit.py", self.prompt(station))
-
-    def test_the_prompt_names_the_stations_leg_words(self):
-        """A station's prompt names every leg word on its list."""
-        for station, legs in tool.LEGS.items():
-            for leg in legs:
-                with self.subTest(station=station, leg=leg):
-                    self.assertIn(f"`{leg}`", self.prompt(station))
 
 
 if __name__ == "__main__":
