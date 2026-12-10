@@ -38,8 +38,8 @@ and prints one line per <name>, in the order given, `<status> <name>`:
     failed   some log line reports it failing or erroring
     missing  no log line reports a result for it
 
-A skipped check run, or one from an app other than GitHub Actions, has no job
-log, so none is read for it.
+A skipped or cancelled check run, or one from an app other than GitHub
+Actions, has no job log to trust, so none is read for it.
 
 A <name> is the test as its runner names it: a function or method name such
 as `test_login`, Go's `TestLogin`, or a Jest or Vitest test's title. It may
@@ -129,11 +129,13 @@ def _result_of(run):
 
 def _has_job_log(run):
     app = (run.get("app") or {}).get("slug", "github-actions")
-    return app == "github-actions" and run["conclusion"] != "skipped"
+    # A cancelled job may never have started, and has no log then.
+    return app == "github-actions" and run["conclusion"] not in ("skipped", "cancelled")
 
 
 def _log_lines(run):
-    text = _gh_api(f"{REPO}/actions/jobs/{run['id']}/logs")
+    # Runners colour their output, and gh refuses to print escape sequences without this flag.
+    text = _gh_api("--allow-escape-sequences", f"{REPO}/actions/jobs/{run['id']}/logs")
     return [ANSI.sub("", TIMESTAMP.sub("", line)).rstrip() for line in text.splitlines()]
 
 

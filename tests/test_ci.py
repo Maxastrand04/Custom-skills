@@ -9,7 +9,9 @@ file named by FAKE_CI and answers two `gh api` paths:
   repeating, so a test can show checks still running and then finished. With a
   `page_size`, `--paginate` prints one such object per page, back to back, and
   a call without it gets the first page only. A `reply` is printed instead.
-- `.../actions/jobs/<id>/logs` prints that job's log text.
+- `.../actions/jobs/<id>/logs` prints that job's log text. Like real `gh`, it
+  refuses a log holding an escape sequence unless `--allow-escape-sequences`
+  is passed.
 
 Any other call, an unknown sha's logs, or a world with `fail` set, exits 1 with
 an HTTP error on stderr, or with nothing on stderr when the world is `silent`.
@@ -75,6 +77,9 @@ FAKE_GH = textwrap.dedent(r'''
         job = logs.group(1)
         if job not in world.get("logs", {}):
             die("HTTP 404: Not Found")
+        if "\x1b" in world["logs"][job] and "--allow-escape-sequences" not in argv:
+            die("the response contains terminal escape sequences; "
+                "pass --allow-escape-sequences to output it anyway")
         save()
         sys.stdout.write(world["logs"][job])
     else:
@@ -462,6 +467,12 @@ class TestsTests(CIWorld):
         """A skipped check run's log is never asked for."""
         self.logged("test_login (t.T.test_login) ... ok",
                     runs=[run("test"), run("deploy", "skipped", job=2)])
+        self.assertEqual(self.statuses("test_login"), ["passed test_login"])
+
+    def test_a_cancelled_run_has_no_log_to_read(self):
+        """A cancelled check run's log is never asked for, since one cancelled before it started has none."""
+        self.logged("test_login (t.T.test_login) ... ok",
+                    runs=[run("test"), run("publish", "cancelled", job=2)])
         self.assertEqual(self.statuses("test_login"), ["passed test_login"])
 
     def test_another_apps_run_has_no_log_to_read(self):
