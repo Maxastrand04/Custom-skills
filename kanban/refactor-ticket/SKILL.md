@@ -19,7 +19,7 @@ The first of the two sessions that make up the refactor leg of **red-green-refac
 
 `unit-test-ticket` edits only tests, so write every code decision as a checkbox and every test decision as a plain bullet. Write your fold before step 8's review note. Without the line, run exactly as written.
 
-`code-standards.md`, `../unit-test-ticket/test-standards.md`, `../architect-ticket/docstring-format.md`, `../helper-skill/RECORD-FORMAT.md` and `../helper-skill/ticket-pr.md` resolve from this skill's directory. Never read a same-named file from the repo.
+`code-standards.md`, `../unit-test-ticket/test-standards.md`, `../architect-ticket/docstring-format.md`, `../helper-skill/RECORD-FORMAT.md`, `../helper-skill/ticket-pr.md`, `../helper-skill/test-runs.md` and `../helper-skill/ci.py` resolve from this skill's directory. Never read a same-named file from the repo.
 
 Word every question and report per the `gloss-me` skill.
 
@@ -32,7 +32,9 @@ The branch carries its GitHub issue number in the name, following the branch-nam
 - If the branch name carries no issue number, the convention was skipped. Ask the user which issue this closes.
 - Open or reuse the branch's **ticket PR** per `../helper-skill/ticket-pr.md`.
 
-The diff is `git diff main...HEAD`, three-dot, against the merge-base, on that branch. Substitute the base the user names if it isn't `main`. Confirm the branch resolves, the diff is non-empty, and the diff adds exactly one acceptance file. If one fails, stop and name it. Find the runner command for the whole suite.
+The diff is `git diff main...HEAD`, three-dot, against the merge-base, on that branch. Substitute the base the user names if it isn't `main`. Confirm the branch resolves, the diff is non-empty, and the diff adds exactly one acceptance file. If one fails, stop and name it. Find the runner command for the whole suite, and how it runs a single test file or test.
+
+Tests run per `../helper-skill/test-runs.md`. CI on the pushed head is the only full-suite run, and the steps below name every run you make.
 
 The **module scope** is every non-test source file the diff changes, plus each one's module test file. Step 4 works inside it, and so does `unit-test-ticket`.
 
@@ -64,12 +66,20 @@ With their go-ahead, fix the tests and run the acceptance file:
 
 ## 3. Reconcile the suite
 
-Run the whole suite. `implement-ticket` ran only the acceptance file, so this is the first time the ticket meets every test written before it. Every red test outside the acceptance file is one of two things, and the acceptance file tells them apart:
+`implement-ticket` ran only the acceptance file, so CI's run on its head is the first time the ticket met every test written before it. Read that run, and run no tests to learn it:
 
-- **Stale.** An acceptance test asserts the contrary. **The newest requirement is the truth**, so rewrite the old test to it, or delete it where the acceptance test now covers the same thing. No approval needed; the ticket already decided this when the user filed it.
-- **A regression.** No acceptance test contradicts it, so the ticket never asked for this behaviour to change and the implementer broke it. Fix it inline when the fix stays behind the settled interface, no signature touched. A regression fix is not a refactor, so commit it on its own as `fix: #<N> regression`. Stop and ask when the fix would need a signature change or a behaviour the ticket doesn't cover. That is a contract problem, and taking it back through `/architect-ticket` is the user's call.
+1. Follow **Read CI at entry** in `../helper-skill/test-runs.md`. `ci.py checks HEAD` waits with no time limit while checks run.
+2. On exit 1, run `python3 ../helper-skill/ci.py failed HEAD` for the failing tests. A failing check it lists no test for, such as lint, is a regression in its own right, so fix it with the rest.
+3. On exit 3, CI ran nothing. Run the whole suite once, now, in its place. That is this station's one full-suite run.
 
-**Completion criterion:** the whole suite is green, and every test that was red has a Reconciled row naming it stale or a regression.
+Every failing test outside the acceptance file is one of two things, and the acceptance file tells them apart:
+
+- **Stale.** An acceptance test asserts the contrary. **The newest requirement is the truth**, but rewriting the old test is `unit-test-ticket`'s job, so leave it red and edit nothing. Its Reconciled row is how `unit-test-ticket` finds it.
+- **A regression.** No acceptance test contradicts it, so the ticket never asked for this behaviour to change and the implementer broke it. Fix it inline when the fix stays behind the settled interface, no signature touched, then run only the tests that failed. A regression fix is not a refactor, so commit it on its own as `fix: #<N> regression`. Stop and ask when the fix would need a signature change or a behaviour the ticket doesn't cover. That is a contract problem, and taking it back through `/architect-ticket` is the user's call.
+
+A failing test inside the acceptance file means the branch isn't green. Stop and hand it back to `implement-ticket`.
+
+**Completion criterion:** every failing test has a Reconciled row naming it stale or a regression, every regression's tests pass when run again, and every stale test is untouched.
 
 ## 4. The module halt
 
@@ -85,9 +95,9 @@ Give each a recommendation. A function gets public or private with the reason. A
 
 Nothing listed means no question, so go to step 5. Otherwise print the list as one table, `Item | Kind | Recommendation`, capped like the step 8 tables, ask, and wait.
 
-With the answers, apply every test change, break check each rewrite per `test-standards.md`, and run the whole suite. No code has moved since step 3, so red means a rewrite is wrong or found a real bug. Fix a wrong rewrite; take a real bug to the user. On green, commit as `test: #<N> module halt`.
+With the answers, apply every test change, break check each rewrite per `test-standards.md`, and run only the tests you rewrote. No code has moved since step 3, so red means a rewrite is wrong or found a real bug. Fix a wrong rewrite; take a real bug to the user. On green, commit as `test: #<N> module halt`.
 
-**Completion criterion:** every listed item has the user's answer applied, every rewrite observed red in its break check, the suite green, one commit. Or nothing was listed.
+**Completion criterion:** every listed item has the user's answer applied, every rewrite observed red in its break check and green after, one commit. Or nothing was listed.
 
 ## 5. Refactor
 
@@ -122,12 +132,12 @@ Judge both against the whole branch diff, not just your refactor edits.
 
 ## 7. Re-run and commit
 
-Run the whole suite:
+Run the tests that cover the files you touched, once, per **Run the covering tests once** in `../helper-skill/test-runs.md`. Leave out the stale tests from step 3, which stay red. On a docs-only refactor, run none. If step 3 ran the whole suite on exit 3, it already spent this station's full run, so this is still the covering run.
 
 - **All green.** Commit the refactor, the docs, and any record together as one commit on the branch, so the refactor stays separately readable from the rest of the branch. Subject: `refactor: #<N> refactor`. An amended ADR adds one line under the body, `Amends ADR-0003: <why, one line>`, since the file carries no history. A found ADR adds `Comment in <file> moved to ADR-NNNN`. Then push with `git push`, so step 8's comment points at commits the ticket PR shows.
-- **Back to red.** The break is yours, and code that turned a test red was not a refactor. Fix or revert it, then re-run.
+- **Back to red.** The break is yours, and code that turned a test red was not a refactor. Fix or revert it, then run only the tests that failed.
 
-**Completion criterion:** suite green, one `refactor: #<N> refactor` commit on the branch, pushed.
+**Completion criterion:** covering tests green apart from the stale ones, one `refactor: #<N> refactor` commit on the branch, pushed.
 
 ## 8. Report
 
@@ -146,9 +156,11 @@ Eight tables, in this order, same shape throughout.
 
 **Reconciled**
 
+Every test step 3 found failing. A stale row's Change is always `left red`, so `unit-test-ticket` reads its stale list from these rows.
+
 | Test | Verdict | Change |
 |---|---|---|
-| `test_discount_flat` | stale, contra `test_discount_rate` | rewritten to rate |
+| `test_discount_flat` | stale, contra `test_discount_rate` | left red |
 | `test_tax_rounding` | regression | fixed `src/tax.py:40` |
 
 **Records**
@@ -202,7 +214,7 @@ Changes  7 across 4 files
 Records  ADR-0009 written, ADR-0010 found, ADR-0003 amended
 Docs     CONTEXT.md updated, README.md unchanged
 Commits  fix b0c1d2e, halt c9d8e7f, refactor a1b2c3d, pushed
-Tests    suite green, 2 reconciled, 2 changed at module halt
+Tests    covering tests green, 1 stale left red, 1 regression fixed, 2 changed at module halt
 ```
 
 **Completion criterion:** one ticket PR comment under the `## refactor-ticket note` heading holding the eight tables, then the five lines and the handoff in chat.

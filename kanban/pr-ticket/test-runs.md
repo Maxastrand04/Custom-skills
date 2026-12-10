@@ -7,7 +7,7 @@ Shared contract. When a station on a ticket branch runs tests, which ones, and w
 Before its first change, the station pushes any unpushed commits with `git push`, then runs `python3 <this file's dir>/ci.py checks HEAD` and waits, with no time limit, for it to return. It runs no tests to learn where the branch stands.
 
 - **Exit 0.** The branch starts green. Carry on.
-- **Exit 1.** The branch starts with the printed failures. `ci.py tests HEAD <name>...` says whether a named test is among them. Carry on knowing which failures came before the station's own changes.
+- **Exit 1.** The branch starts with the printed failures. `ci.py failed HEAD` lists every test the logs report failing, and `ci.py tests HEAD <name>...` says whether a named test is among them. A failing check that `failed` lists no test for, such as lint, failed for a reason other than a test. Carry on knowing which failures came before the station's own changes.
 - **Exit 3.** CI ran nothing on this commit. See No CI checks. A run can take a moment to appear after a push, so when the repo has CI workflows that run on this branch, wait a minute and read once more first.
 - **Exit 2 or 4.** CI couldn't be read. Report the script's stderr. Never treat it as green.
 

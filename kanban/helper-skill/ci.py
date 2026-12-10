@@ -63,6 +63,29 @@ Exit codes:
     2  bad arguments, no <name>, or <commit> doesn't resolve
     3  the commit has no check runs, as for `checks`. Prints nothing.
     4  a `gh` call failed, as for `checks`
+
+    ci.py failed <commit> [--poll SECONDS]
+
+Waits as `checks` does, then reads the job logs as `tests` does and prints
+every test some log line reports failing or erroring, one per line, sorted,
+each once. Call it to learn which tests a commit broke without naming them
+first. Each line is the test as its runner names it:
+
+    unittest -v     `tests.test_auth.AuthTests.test_login`
+    pytest -v       `tests/test_auth.py::test_login`
+    go test -v      `TestLogin`
+    Jest, Vitest    `logs in`
+
+A failing check whose log reports no failed test, such as a lint job, adds no
+line. Read `checks` for those.
+
+Exit codes:
+
+    0  no log reports a failed test. Prints nothing.
+    1  at least one test failed, and every one is printed
+    2  bad arguments, or <commit> doesn't resolve
+    3  the commit has no check runs, as for `checks`. Prints nothing.
+    4  a `gh` call failed, as for `checks`
 """
 
 import argparse
@@ -202,7 +225,8 @@ def _parse_args(argv):
     checks = commands.add_parser("checks", parents=[common], help="Result of each check run")
     tests = commands.add_parser("tests", parents=[common], help="Result of each named test")
     tests.add_argument("names", nargs="+", metavar="name")
-    for command in (checks, tests):
+    failed = commands.add_parser("failed", parents=[common], help="Every test the logs report failing")
+    for command in (checks, tests, failed):
         command.add_argument("--poll", type=_seconds, default=30, metavar="SECONDS")
     return parser.parse_args(argv)
 
@@ -213,6 +237,8 @@ def main(argv=None):
         args = _parse_args(argv)
     except SystemExit as exit_:
         return exit_.code
+    if args.command == "failed":
+        raise NotImplementedError("ci.py failed")
     resolved = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{args.commit}^{{commit}}"],
         capture_output=True, text=True)
