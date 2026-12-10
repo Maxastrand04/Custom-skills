@@ -1,22 +1,25 @@
-"""Acceptance tests for #154: `kanban/pr-ticket/ci.py` reads a commit's CI.
+"""Tests for `kanban/pr-ticket/ci.py`, which reads a commit's CI.
 
-Every test runs the script as a station would, `python3 ci.py ...`, from a
+Every test runs the script as a caller would, `python3 ci.py ...`, from a
 throwaway git repo, with a fake `gh` first on PATH. The fake reads the JSON
 file named by FAKE_CI and answers two `gh api` paths:
 
 - `.../commits/<full sha>/check-runs` prints `{"total_count", "check_runs"}`.
   The world's `snapshots` for that sha are returned one per call, the last one
-  repeating, so a test can show checks still running and then finished.
+  repeating, so a test can show checks still running and then finished. With a
+  `page_size`, `--paginate` prints one such object per page, back to back, and
+  a call without it gets the first page only. A `reply` is printed instead.
 - `.../actions/jobs/<id>/logs` prints that job's log text.
 
 Any other call, an unknown sha's logs, or a world with `fail` set, exits 1 with
-an HTTP error on stderr. The fake ignores `--paginate`, `-X GET` and headers,
-and rejects `--jq` and `-q`, since it can't run jq. Every call is logged to the
-world's `calls`.
+an HTTP error on stderr, or with nothing on stderr when the world is `silent`.
+The fake ignores `-X GET` and headers, and rejects `--jq` and `-q`, since it
+can't run jq.
 """
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,12 +37,13 @@ FAKE_GH = textwrap.dedent(r'''
     path = os.environ["FAKE_CI"]
     world = json.load(open(path))
     argv = sys.argv[1:]
-    world.setdefault("calls", []).append(argv)
     def save():
         json.dump(world, open(path, "w"))
     def die(message):
         save()
         sys.stderr.write(message + "\n")
+        sys.exit(1)
+    if world.get("silent"):
         sys.exit(1)
     if world.get("fail"):
         die("HTTP 502: Bad Gateway")
@@ -52,12 +56,21 @@ FAKE_GH = textwrap.dedent(r'''
     logs = re.search(r"actions/jobs/(\d+)/logs", target)
     if runs:
         sha = runs.group(1)
+        if "reply" in world:
+            save()
+            sys.stdout.write(world["reply"])
+            sys.exit(0)
         snapshots = world["snapshots"].get(sha, [[]])
         seen = world.setdefault("reads", {}).get(sha, 0)
         world["reads"][sha] = seen + 1
         snapshot = snapshots[min(seen, len(snapshots) - 1)]
         save()
-        print(json.dumps({"total_count": len(snapshot), "check_runs": snapshot}))
+        size = world.get("page_size") or len(snapshot) or 1
+        pages = [snapshot[i:i + size] for i in range(0, len(snapshot), size)] or [[]]
+        if "--paginate" not in argv:
+            pages = pages[:1]
+        for page in pages:
+            print(json.dumps({"total_count": len(snapshot), "check_runs": page}))
     elif logs:
         job = logs.group(1)
         if job not in world.get("logs", {}):
@@ -71,10 +84,13 @@ FAKE_GH = textwrap.dedent(r'''
 STAMP = "2026-12-10T10:00:00.0000000Z "
 
 
-def run(name, conclusion="success", status="completed", job=1):
+def run(name, conclusion="success", status="completed", job=1, app=None):
     """A check run as GitHub's check-runs endpoint returns it."""
-    return {"id": job, "name": name, "status": status,
-            "conclusion": conclusion if status == "completed" else None}
+    result = {"id": job, "name": name, "status": status,
+              "conclusion": conclusion if status == "completed" else None}
+    if app:
+        result["app"] = {"slug": app}
+    return result
 
 
 def log(*lines):
@@ -109,15 +125,15 @@ class CIWorld(unittest.TestCase):
         self.env = dict(os.environ, FAKE_CI=str(self.world_path),
                         PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
-    def world(self, snapshots, logs=None, fail=False):
-        """Set the fake's check-run snapshots per sha, job logs by id, and failure."""
+    def world(self, snapshots, logs=None, **options):
+        """Set the fake's check-run snapshots per sha, job logs by id, and other options."""
         self.world_path.write_text(json.dumps(
             {"snapshots": snapshots, "logs": {str(k): v for k, v in (logs or {}).items()},
-             "fail": fail}))
+             **options}))
 
-    def checks(self, runs):
+    def checks(self, runs, **options):
         """Give HEAD one finished snapshot of `runs`."""
-        self.world({self.sha: [runs]})
+        self.world({self.sha: [runs]}, **options)
 
     def ci(self, *args, timeout=20):
         return subprocess.run([sys.executable, str(CI), *args], cwd=self.repo, env=self.env,
@@ -171,6 +187,12 @@ class ChecksTests(CIWorld):
         self.checks([run("test"), run("deploy", "skipped", job=2)])
         self.assertEqual(self.ci("checks", self.sha, "--poll", "0").returncode, 0)
 
+    def test_reads_every_page_of_check_runs(self):
+        """Check runs spread over several pages are all printed."""
+        self.checks([run("lint"), run("test", job=2)], page_size=1)
+        self.assertEqual(self.lines(self.ci("checks", self.sha, "--poll", "0")),
+                         ["pass lint", "pass test"])
+
     def test_no_check_runs_exits_three_printing_nothing(self):
         """A commit with no check runs exits 3 and prints nothing on stdout."""
         self.checks([])
@@ -181,8 +203,7 @@ class ChecksTests(CIWorld):
         """A commit with no check runs returns at once, even with a long poll."""
         self.checks([])
         start = time.monotonic()
-        proc = self.ci("checks", self.sha, "--poll", "30", timeout=25)
-        self.assertEqual(proc.returncode, 3)
+        self.ci("checks", self.sha, "--poll", "30", timeout=25)
         self.assertLess(time.monotonic() - start, 10)
 
     def test_waits_while_a_run_is_in_progress(self):
@@ -228,17 +249,48 @@ class ChecksTests(CIWorld):
         """Running with no subcommand exits 2."""
         self.assertEqual(self.ci().returncode, 2)
 
+    def test_a_negative_poll_exits_two(self):
+        """`--poll` below zero is a bad argument."""
+        self.checks([run("test")])
+        self.assertEqual(self.ci("checks", self.sha, "--poll", "-1").returncode, 2)
+
+    def test_a_poll_that_is_no_number_exits_two(self):
+        """`--poll` given a word is a bad argument."""
+        self.checks([run("test")])
+        self.assertEqual(self.ci("checks", self.sha, "--poll", "soon").returncode, 2)
+
     def test_a_failed_gh_call_exits_four(self):
         """A `gh` call that fails exits 4."""
         self.world({}, fail=True)
         self.assertEqual(self.ci("checks", self.sha, "--poll", "0").returncode, 4)
 
-    def test_a_failed_gh_call_names_gh_and_its_error(self):
-        """A failed `gh` call's stderr names gh and carries gh's first error line."""
+    def test_a_failed_gh_call_names_gh(self):
+        """A failed `gh` call's stderr names the call."""
         self.world({}, fail=True)
-        stderr = self.ci("checks", self.sha, "--poll", "0").stderr
-        self.assertIn("gh", stderr)
-        self.assertIn("HTTP 502: Bad Gateway", stderr)
+        self.assertIn("gh api", self.ci("checks", self.sha, "--poll", "0").stderr)
+
+    def test_a_failed_gh_call_carries_its_error(self):
+        """A failed `gh` call's stderr carries gh's first error line."""
+        self.world({}, fail=True)
+        self.assertIn("HTTP 502: Bad Gateway", self.ci("checks", self.sha, "--poll", "0").stderr)
+
+    def test_a_silent_gh_failure_names_its_exit_code(self):
+        """A `gh` that fails without a message is reported by its exit code."""
+        self.world({}, silent=True)
+        self.assertIn("failed: exit 1", self.ci("checks", self.sha, "--poll", "0").stderr)
+
+    def test_a_missing_gh_exits_four(self):
+        """With no `gh` on PATH the read fails with exit 4."""
+        only_git = Path(self.tmp.name) / "only-git"
+        only_git.mkdir()
+        (only_git / "git").symlink_to(shutil.which("git"))
+        self.env["PATH"] = str(only_git)
+        self.assertEqual(self.ci("checks", self.sha, "--poll", "0").returncode, 4)
+
+    def test_an_unreadable_reply_exits_four(self):
+        """A `gh` reply that isn't the expected JSON exits 4."""
+        self.world({}, reply="<html>")
+        self.assertEqual(self.ci("checks", self.sha, "--poll", "0").returncode, 4)
 
 
 class TestsTests(CIWorld):
@@ -269,6 +321,22 @@ class TestsTests(CIWorld):
         self.logged("test_login (tests.test_auth.AuthTests.test_login) ... skipped 'later'")
         self.assertEqual(self.statuses("test_login"), ["missing test_login"])
 
+    def test_a_documented_unittest_test_reads_its_result(self):
+        """unittest -v puts a documented test's result on the line under its id."""
+        self.logged("test_login (tests.test_auth.AuthTests.test_login)",
+                    "A user can log in. ... ok")
+        self.assertEqual(self.statuses("test_login"), ["passed test_login"])
+
+    def test_unittest_failure_summary_reads_failed(self):
+        """A unittest `FAIL:` summary line marks the test failed."""
+        self.logged("FAIL: test_login (tests.test_auth.AuthTests.test_login)")
+        self.assertEqual(self.statuses("test_login"), ["failed test_login"])
+
+    def test_a_failed_subtest_reads_failed(self):
+        """A `FAIL:` summary naming a subtest marks its test failed."""
+        self.logged("FAIL: test_login (tests.test_auth.AuthTests.test_login) (user='a')")
+        self.assertEqual(self.statuses("test_login"), ["failed test_login"])
+
     def test_pytest_passed_reads_passed(self):
         """A pytest -v `PASSED` line marks the test passed."""
         self.logged("tests/test_auth.py::test_login PASSED                    [ 50%]")
@@ -282,6 +350,26 @@ class TestsTests(CIWorld):
     def test_pytest_error_reads_failed(self):
         """A pytest -v `ERROR` line marks the test failed."""
         self.logged("tests/test_auth.py::test_login ERROR                     [ 50%]")
+        self.assertEqual(self.statuses("test_login"), ["failed test_login"])
+
+    def test_pytest_skipped_reads_missing(self):
+        """A skipped pytest test is missing, since nothing asserted it."""
+        self.logged("tests/test_auth.py::test_login SKIPPED                   [ 50%]")
+        self.assertEqual(self.statuses("test_login"), ["missing test_login"])
+
+    def test_a_parametrized_pytest_case_reads_its_result(self):
+        """A pytest case's `[...]` suffix is no part of the test's name."""
+        self.logged("tests/test_auth.py::test_login[admin] PASSED             [ 50%]")
+        self.assertEqual(self.statuses("test_login"), ["passed test_login"])
+
+    def test_pytest_xdist_line_reads_its_result(self):
+        """pytest-xdist puts the worker and the result before the test."""
+        self.logged("[gw0] [ 50%] PASSED tests/test_auth.py::test_login")
+        self.assertEqual(self.statuses("test_login"), ["passed test_login"])
+
+    def test_pytest_short_summary_reads_failed(self):
+        """pytest's short summary `FAILED <test> - <reason>` marks the test failed."""
+        self.logged("FAILED tests/test_auth.py::test_login - assert 1 == 2")
         self.assertEqual(self.statuses("test_login"), ["failed test_login"])
 
     def test_go_pass_reads_passed(self):
@@ -299,6 +387,11 @@ class TestsTests(CIWorld):
         self.logged("    ✓ logs in (3 ms)")
         self.assertEqual(self.statuses("logs in"), ["passed logs in"])
 
+    def test_heavy_tick_reads_passed(self):
+        """A `✔` line marks the titled test passed, as `✓` does."""
+        self.logged("    ✔ logs in (3 ms)")
+        self.assertEqual(self.statuses("logs in"), ["passed logs in"])
+
     def test_jest_cross_reads_failed(self):
         """A Jest `✕` line marks the titled test failed."""
         self.logged("    ✕ logs in (3 ms)")
@@ -308,6 +401,16 @@ class TestsTests(CIWorld):
         """A Vitest `×` line marks the titled test failed."""
         self.logged("   × logs in 3ms")
         self.assertEqual(self.statuses("logs in"), ["failed logs in"])
+
+    def test_vitest_suite_path_is_no_part_of_the_title(self):
+        """A `<suite> > ` path before the title is skipped over."""
+        self.logged("   ✓ auth > logs in 3ms")
+        self.assertEqual(self.statuses("logs in"), ["passed logs in"])
+
+    def test_color_codes_are_ignored(self):
+        """A result line wrapped in terminal color codes still reads."""
+        self.logged("    \x1b[32m✓\x1b[39m logs in (3 ms)")
+        self.assertEqual(self.statuses("logs in"), ["passed logs in"])
 
     def test_a_name_with_no_result_line_reads_missing(self):
         """A test no log line reports a result for is missing."""
@@ -330,6 +433,12 @@ class TestsTests(CIWorld):
         self.assertEqual(self.statuses("tests/test_auth.py::test_login"),
                          ["passed tests/test_auth.py::test_login"])
 
+    def test_a_class_between_file_and_name_is_dropped(self):
+        """A `<file>::<class>::` prefix is dropped before matching."""
+        self.logged("test_login (tests.test_auth.AuthTests.test_login) ... ok")
+        self.assertEqual(self.statuses("tests/test_auth.py::AuthTests::test_login"),
+                         ["passed tests/test_auth.py::AuthTests::test_login"])
+
     def test_lines_follow_the_order_names_were_given(self):
         """One line per name, in the order given."""
         self.logged("test_a (t.T.test_a) ... ok", "test_b (t.T.test_b) ... FAIL")
@@ -347,6 +456,18 @@ class TestsTests(CIWorld):
         """A test reported only in the second job's log is found."""
         self.world({self.sha: [[run("lint", job=1), run("test", job=2)]]},
                    logs={1: log("All checks passed"), 2: log("test_login (t.T.test_login) ... ok")})
+        self.assertEqual(self.statuses("test_login"), ["passed test_login"])
+
+    def test_a_skipped_run_has_no_log_to_read(self):
+        """A skipped check run's log is never asked for."""
+        self.logged("test_login (t.T.test_login) ... ok",
+                    runs=[run("test"), run("deploy", "skipped", job=2)])
+        self.assertEqual(self.statuses("test_login"), ["passed test_login"])
+
+    def test_another_apps_run_has_no_log_to_read(self):
+        """A check run from an app other than GitHub Actions has no log asked for."""
+        self.logged("test_login (t.T.test_login) ... ok",
+                    runs=[run("test"), run("coverage", job=2, app="codecov")])
         self.assertEqual(self.statuses("test_login"), ["passed test_login"])
 
     def test_waits_for_runs_to_finish_before_reading_logs(self):
