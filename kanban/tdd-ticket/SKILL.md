@@ -37,9 +37,9 @@ It ends with its `architect red` commit pushed. A grill that ends without one, b
 
 ## 3. Prove the acceptance command (medium, major)
 
-Pick one shell command that runs only the acceptance file the architect commit added, with the project's own test runner, the way its CI or README runs tests. Run it once from the project root, with the architect commit checked out.
+Pick one shell command that runs only the acceptance set, every acceptance file the architect commit added, one per test runner. Run each file with its own runner, the way the project's CI or README runs tests. A runner that can't run a single file, such as `claude plugin test`, runs its whole suite. Run it once from the project root, with the architect commit checked out.
 
-It is **proven** when it exits non-zero and its output names the acceptance file. Exit 0 means it ran none of the red tests, and output without the file's name means it failed for another reason, such as a typo or a missing runner. Either way, pick again. After two commands that aren't proven, show the user both commands and their last lines of output, and stop until they give you one. Never start the orchestrator without a proven command. See ADR-0016.
+It is **proven** when it exits non-zero and its output names every file in the acceptance set. Exit 0 means it ran none of the red tests. Output missing a file's name means that file never ran, or the command failed for another reason, such as a typo or a missing runner. Either way, pick again. After two commands that aren't proven, show the user both commands and their last lines of output, and stop until they give you one. Never start the orchestrator without a proven command. See ADR-0016.
 
 ## 4. Run the orchestrator
 
