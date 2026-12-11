@@ -13,7 +13,7 @@ That commit is the whole handoff. `implement-ticket` takes it **green** and `ref
 
 **The tests are the acceptance criteria.** The ticket's Behaviour lines are the bar; you convert them into named test functions. Never write an AC list beside the tests it duplicates.
 
-**They all land in one acceptance file.** One new file at the root of the test tree, named in the project's style, `tests/test_acceptance.py` or `tests/acceptance.test.ts`, holding this ticket's tests and nothing else. It lives only on this branch; `unit-test-ticket` folds it into the module test files before the branch merges.
+**They land in one acceptance file per test runner.** Each is one new file at the root of its runner's test tree, named in that runner's style, `tests/test_acceptance.py` or `tests/acceptance.test.ts`, holding this ticket's tests and nothing else. A change one runner can test gets exactly one file. Write a second only when the first file's runner can't run the tests it would hold. Together the files are the **acceptance set**. They live only on this branch; `unit-test-ticket` folds each into its own runner's module test files before the branch merges. A runner that can't run a single file, such as `claude plugin test`, runs its whole suite under the acceptance command. That is a known limit.
 
 ---
 
@@ -125,7 +125,7 @@ and go on without waiting to be prompted.
 
 ### 1. Tests
 
-Write every acceptance test into the acceptance file in one pass, without asking the user to approve names or a list. Call the code **only through the stubs as written**.
+Write every acceptance test into the acceptance file of the runner that runs it, in one pass, without asking the user to approve names or a list. Call the code **only through the stubs as written**.
 
 Every Behaviour line is covered by at least one test. Interface lines become stubs, never tests. A flow step that only sets up the next one, such as "the player clicks", is covered by the test of the step it leads to. Then sweep for what the ticket didn't say:
 
@@ -163,18 +163,18 @@ Collect what `grill-docs` wrote during Phase 2: new and amended ADRs, new PCRs, 
 
 ### 4. The diff gate
 
-Leave the stubs, the acceptance file, and any record on disk, **unstaged**, and **stop**. This is the session's only commit gate. The user reads the changes in their own editor, so never paste the diff or any file into chat.
+Leave the stubs, the acceptance set, and any record on disk, **unstaged**, and **stop**. This is the session's only commit gate. The user reads the changes in their own editor, so never paste the diff or any file into chat.
 
 Post four lines, plus any manual checks or external resources the user still owns:
 
 ```
 Branch    42-oauth-admin-login
 Stubs     src/auth/oauth.py, src/auth/session.py
-Tests     tests/test_acceptance.py, 6 written, 6 red
+Tests     tests/test_acceptance.py, 6 written, 6 red; mods/ticket-pane/acceptance.test.ts, 2 written, 2 red
 Records   ADR-0007 written, ADR-0003 amended
 ```
 
-The Records line reads `none` when nothing was written. End with one line saying the changes are on disk, unstaged, for the user to read before approving.
+The Tests line names every file in the acceptance set, each with its own counts. The Records line reads `none` when nothing was written. End with one line saying the changes are on disk, unstaged, for the user to read before approving.
 
 **Do not stage, commit, or push until the user approves.**
 
@@ -198,7 +198,7 @@ The tool writes the subject, `<type>: #<N> architect red`, where `<type>` is the
 
 An amended ADR adds one line per amendment under the body, `Amends ADR-0003: <why, one line>`, since the file itself carries no history.
 
-Then post one line on the ticket PR with `gh pr comment <PR>`: `Red at <short hash>, <count> acceptance tests failing in <acceptance file>`.
+Then post one line on the ticket PR with `gh pr comment <PR>`: `Red at <short hash>, <count> acceptance tests failing in <every acceptance file, comma-separated>`.
 
 ### 6. Confirm
 

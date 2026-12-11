@@ -1,14 +1,14 @@
 ---
 name: implement-ticket
-description: Fills in the stub bodies on a red branch until the acceptance file passes, then commits.
+description: Fills in the stub bodies on a red branch until the acceptance set passes, then commits.
 disable-model-invocation: true
 ---
 
 # implement-ticket
 
-You are the green leg of red-green-refactor. `architect-ticket` committed the public interface as stubs and an **acceptance file**, one test file holding this ticket's tests, every one failing against those stubs, leaving the branch red. You fill in the bodies until the acceptance file passes.
+You are the green leg of red-green-refactor. `architect-ticket` committed the public interface as stubs and an **acceptance set**, one acceptance file per test runner the change touches, holding this ticket's tests, every one failing against those stubs, leaving the branch red. You fill in the bodies until the acceptance set passes.
 
-**The acceptance file is the only bar.** The rest of the suite reflects requirements as they stood before this ticket, and where the ticket changed them, old tests are now wrong. Reconciling the suite is `refactor-ticket`'s job. Never run it to decide whether you are done, and never shape the implementation to keep an old test green.
+**The acceptance set is the only bar.** The rest of the suite reflects requirements as they stood before this ticket, and where the ticket changed them, old tests are now wrong. Reconciling the suite is `refactor-ticket`'s job. Never run it to decide whether you are done, and never shape the implementation to keep an old test green.
 
 **Two things on that diff are frozen: the signatures and the tests.** Never rename a parameter, change a return type, loosen an assertion, or delete a test to get green. Both were settled with the user, and quietly editing either turns a passing suite into a lie.
 
@@ -34,11 +34,11 @@ Confirm the branch, issue, and ticket PR with the user in one line before writin
 
 ### Precondition
 
-The diff must carry both interface stubs and the acceptance file. If it carries one without the other, or is empty, halt:
+The diff must carry both interface stubs and at least one acceptance file. If it carries one without the other, or is empty, halt:
 
-> This branch isn't red. `implement-ticket` starts from a committed interface plus a failing acceptance file. Run `/architect-ticket <issue>` first.
+> This branch isn't red. `implement-ticket` starts from a committed interface plus a failing acceptance set. Run `/architect-ticket <issue>` first.
 
-Then run the acceptance file, once, and confirm it fails. A branch that is already green has nothing to implement, and a test that **errors** rather than fails points at a missing dependency the architect should have caught. Either way, stop and say what you saw.
+Then run the acceptance set, once, and confirm every file in it fails. A branch that is already green has nothing to implement, and a test that **errors** rather than fails points at a missing dependency the architect should have caught. Either way, stop and say what you saw.
 
 ---
 
@@ -57,13 +57,13 @@ Read it once, in full, before writing anything. Three things come out of it, and
 ## The green loop
 
 1. **Implement.** Fill in the stub bodies, plus whatever private code they need.
-2. **Run the acceptance file.**
+2. **Run the acceptance set.**
 3. **Read every failure before fixing any of them.** Fixing one at a time invites a fix that breaks a sibling.
 4. **Repeat until green.**
 
 **Report each pass in one line**, naming the files touched, as in "pass 3: 2 of 6 still red", so a loop that isn't converging shows itself.
 
-**Completion criterion:** every test in the acceptance file passes, and no signature or assertion on the diff was edited.
+**Completion criterion:** every test in the acceptance set passes, and no signature or assertion on the diff was edited.
 
 ### Loop exits
 
@@ -78,7 +78,7 @@ These stop the loop and go to the user, because none is yours to fix. An orchest
 On any exit, describe the failure in plain English: which test, the evidence, and your best guess at the cause, stated as a guess. Then ask what should happen next and offer the real options: a hint from them, a contract amendment back through `/architect-ticket`, loading `amend-pcr` when a PCR is the block, or stopping here. Post the same description on the ticket PR with `gh pr comment <PR> --body-file <file>`, so the next session finds it, in this shape:
 
 ```md
-Exit at pass <n>, <passing> of <total> acceptance tests passing in <acceptance file>
+Exit at pass <n>, <passing> of <total> acceptance tests passing in <every acceptance file, comma-separated>
 
 - `<red test>`: <evidence>. Guess: <cause>.
 
@@ -97,7 +97,7 @@ A fold is a `<details>` block GitHub shows closed, with only its `<summary>` lab
 
 ## Finalization
 
-Bookkeeping, once the acceptance file is green. It runs no tests. In order:
+Bookkeeping, once the acceptance set is green. It runs no tests. In order:
 
 1. **Commit and push** on the branch, as a separate commit from the architect's. Stage the files, then run the commit tool, resolved from this skill's directory:
 
@@ -111,7 +111,7 @@ Bookkeeping, once the acceptance file is green. It runs no tests. In order:
 2. **Comment on the ticket PR** with `gh pr comment <PR> --body-file <file>`, the file written outside the repo. The first line matches the architect's red comment. Don't close the issue.
 
    ```md
-   Green at <short hash>, <count> acceptance tests passing in <acceptance file>
+   Green at <short hash>, <count> acceptance tests passing in <every acceptance file, comma-separated>
 
    <details><summary>Per-test lines</summary>
 
@@ -133,4 +133,4 @@ PR        commented #57
 Commit    d4e5f6a, pushed
 ```
 
-Then say `/refactor-ticket` reconciles the suite and refactors, and `/unit-test-ticket` folds the acceptance file in after it. Merging the branch closes the issue.
+Then say `/refactor-ticket` reconciles the suite and refactors, and `/unit-test-ticket` folds the acceptance set in after it. Merging the branch closes the issue.

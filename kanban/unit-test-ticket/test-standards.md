@@ -4,7 +4,7 @@ Shared contract. The baseline `unit-test-ticket` tidies tests against.
 
 ## Test rules
 
-Applied to the acceptance file and to the module test file of every changed source file. Fix each one unless it says report only.
+Applied to the acceptance set and to the module test file of every changed source file. Fix each one unless it says report only.
 
 - **Tautological test.** Passes whatever the code does. Shapes: asserting something always true, like `assert x == x` or `len(items) >= 0`, asserting nothing at all, asserting a value the test set up itself, such as a mock's own return value, and swallowing the exception that should fail it. Delete it.
 - **Structure-sensitive test.** Knows how the code is built rather than what it does, so a pure refactor turns it red. Shapes: counting or ordering calls to the project's own modules, mocking one of the project's own modules instead of a boundary such as a database, network, clock or filesystem, reading internal state instead of return values or observable effects, snapshotting an internal data structure, and calling a private function or reading a private field. Mocking a boundary is fine. Delete it, unless it is the only test of a behaviour a caller can see; then rewrite it through the public interface.
