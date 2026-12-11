@@ -22,7 +22,7 @@ Word every halt, question, and report per the `gloss-me` skill.
 
 The branch carries its **GitHub issue number** in the name. Take the current branch, or the one the user names, extract the number, and fetch the ticket with `gh issue view <number> --comments`, read as the current Spec in `../helper-skill/ticket-pr.md`. If the name carries no number, ask the user which issue this is. Then open or reuse the branch's **ticket PR** per the same file.
 
-The diff is `git diff main...HEAD`, three-dot, on that branch. Substitute the base the user names if it isn't `main`. Find the runner command for the whole suite, and how it runs a single test file or test.
+The diff is `git diff main...HEAD`, three-dot, on that branch. Substitute the base the user names if it isn't `main`. Find each runner's command for its whole suite, one per file in the acceptance set, and how it runs a single test file or test.
 
 Tests run per `../helper-skill/test-runs.md`. CI on the pushed head is the only full-suite run, and the steps below name every run you make.
 

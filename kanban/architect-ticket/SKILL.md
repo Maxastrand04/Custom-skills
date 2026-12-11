@@ -35,9 +35,9 @@ Pick the **branch name**, which is `<issue-number>-<slug>`. Take the slug from t
 
 1. **Project-level reads**, where present: `CONTEXT.md`, top-level `README.md`, the project root listing, and every file in `docs/pcr/` and `docs/adr/`.
 2. **Change-specific reads.** Grep and read the modules the change will touch, their neighbours, and the **existing public interface** the new one sits beside: signatures, naming, error types, module layout.
-3. **The test tree.** Find where tests live, how they are named, what fixtures and factories exist, and the runner command. You are about to write tests here, so their shape has to match.
+3. **The test trees.** For every test runner the change touches, find where its tests live, how they are named, what fixtures and factories exist, and its runner command. You are about to write tests there, so their shape has to match.
 
-Emit a short **"What I found"** summary covering the relevant modules, the conventions in the affected area, the interface the change plugs into, and the runner command. **Wait for the user to correct misreads.**
+Emit a short **"What I found"** summary covering the relevant modules, the conventions in the affected area, the interface the change plugs into, and each runner's test tree and command. **Wait for the user to correct misreads.**
 
 ### Branch and ticket PR
 
