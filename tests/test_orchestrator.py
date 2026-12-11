@@ -702,9 +702,13 @@ class RunRouteTests(unittest.TestCase):
     def test_minor_skips_setup_when_branch_exists(self):
         """A minor run whose branch already exists on origin does not run setup again."""
         self.w.branch()
-        outcome = orc.run(N, BRANCH, "minor")
-        self.assertEqual(outcome.status, "done")
-        self.assertFalse(any("pr create" in line for line in self.w.gh_calls()))
+        orc.run(N, BRANCH, "minor")
+        self.assertEqual(self.w.gh_writes("pr create", "pr comment", "issue comment"), [])
+
+    def test_minor_ends_done_when_branch_exists(self):
+        """A minor run whose branch already exists on origin ends done."""
+        self.w.branch()
+        self.assertEqual(orc.run(N, BRANCH, "minor").status, "done")
 
     def test_minor_stops_when_gh_fails_before_the_branch_exists(self):
         """A failed gh call before a minor branch exists ends as stop and starts no station."""
@@ -1237,6 +1241,244 @@ class HardStopTests(unittest.TestCase):
         self.assertEqual([s for s, _ in self.w.stations()].count("refactor-ticket"), 1)
 
 
+FOLD_STEP = "1. Pin the work and check the handoff"
+BROKEN = ("tests/test_widgets.py::test_count", "check: lint")
+CODE_BREAK = {"result": "halt", "commits": [], "step": FOLD_STEP,
+              "point": "code break", "evidence": ", ".join(BROKEN)}
+FIX = {"commits": [{"subject": f"fix: #{N} code break"}], "step": "Code break"}
+NO_FIX = {"commits": [], "step": "Code break"}
+
+
+def code_break_world(test, refactor=(FIX,), fold=(CODE_BREAK,)):
+    """A red branch whose unit-test-ticket is scripted to halt on a code break."""
+    w = World(test)
+    w.red_branch()
+    w.script("refactor-ticket", {}, *refactor)
+    w.script("unit-test-ticket", *fold)
+    return w
+
+
+def calls(w, station):
+    return [c for c in w.claude_calls() if c["station"] == station]
+
+
+def nth(w, station, index):
+    """The station's call at `index`, or an empty call when it never ran that often."""
+    found = calls(w, station)
+    return found[index] if index < len(found) else {"prompt": "", "model": ""}
+
+
+class BounceRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.w = code_break_world(self)
+        self.outcome = self.w.run()
+
+    def test_a_code_break_reruns_refactor_then_test_fold(self):
+        """A unit-test-ticket code break runs refactor again, then unit-test again, then the rest of the route."""
+        self.assertEqual([s for s, _ in self.w.stations()],
+                         ["implement-ticket", "refactor-ticket", "unit-test-ticket",
+                          "refactor-ticket", "unit-test-ticket", "pr-ticket"])
+
+    def test_a_fixed_bounce_ends_done(self):
+        """A route whose bounce fixes the break ends done."""
+        self.assertEqual(self.outcome.status, "done")
+
+    def test_the_bounce_prompt_carries_a_code_break_block(self):
+        """The bounced refactor's prompt carries a Code break block."""
+        self.assertIn("## Code break", nth(self.w, "refactor-ticket", 1)["prompt"])
+
+    def test_the_bounce_prompt_names_every_failing_test(self):
+        """The bounced refactor's prompt names every test and check unit-test-ticket reported."""
+        prompt = nth(self.w, "refactor-ticket", 1)["prompt"]
+        self.assertEqual([b for b in BROKEN if b not in prompt], [])
+
+    def test_a_test_name_with_a_comma_stays_whole(self):
+        """A failing test whose name holds a comma reaches the bounce prompt on one line, uncut."""
+        w = code_break_world(self, fold=(dict(CODE_BREAK, evidence="widgets > adds 1, 2"),))
+        w.run()
+        lines = nth(w, "refactor-ticket", 1)["prompt"].splitlines()
+        self.assertIn("widgets > adds 1, 2", [line.strip(" -`") for line in lines])
+
+    def test_test_fold_reruns_from_the_top(self):
+        """unit-test-ticket's rerun after a bounce starts with no Resume block."""
+        prompt = nth(self.w, "unit-test-ticket", 1)["prompt"]
+        self.assertEqual((bool(prompt), "## Resume" in prompt), (True, False))
+
+
+class BounceModelTests(unittest.TestCase):
+    def test_the_bounce_runs_on_refactors_settings_model(self):
+        """The bounced refactor runs on refactor-ticket's settings model."""
+        w = code_break_world(self)
+        w.entry("major", "refactor-ticket", model="refactor-model")
+        w.run()
+        self.assertEqual(nth(w, "refactor-ticket", 1)["model"], "refactor-model")
+
+    def test_a_bounce_without_its_commit_reruns_on_the_rerun_model(self):
+        """A bounce that makes no code break commit fails validation and reruns on the rerun model."""
+        w = code_break_world(self, refactor=(NO_FIX, NO_FIX))
+        w.entry("major", "refactor-ticket", rerun_model="rerun-model")
+        w.run()
+        self.assertEqual(nth(w, "refactor-ticket", 2)["model"], "rerun-model")
+
+    def test_a_rerun_bounce_keeps_the_test_list_and_gets_no_resume_block(self):
+        """A bounce rerun after a session with no result block gets the Code break block again."""
+        w = code_break_world(self, refactor=({"result": "none", "commits": []}, FIX))
+        w.run()
+        prompt = nth(w, "refactor-ticket", 2)["prompt"]
+        self.assertEqual(("## Code break" in prompt, "## Resume" in prompt), (True, False))
+
+
+class BounceWithoutFixTests(unittest.TestCase):
+    def setUp(self):
+        self.w = code_break_world(self, refactor=(NO_FIX, NO_FIX))
+        self.outcome = self.w.run()
+
+    def test_ends_as_a_refactor_halt(self):
+        """A bounce that twice makes no code break commit ends the run as a halt at refactor-ticket."""
+        self.assertEqual((self.outcome.status, self.outcome.station), ("halt", "refactor-ticket"))
+
+    def test_the_route_stops_at_the_bounce(self):
+        """After a bounce that fixed nothing, the route stops at refactor without running unit-test again."""
+        self.assertEqual([s for s, _ in self.w.stations()],
+                         ["implement-ticket", "refactor-ticket", "unit-test-ticket",
+                          "refactor-ticket", "refactor-ticket"])
+
+
+class BounceEscalationTests(unittest.TestCase):
+    def setUp(self):
+        self.w = code_break_world(self, refactor=({
+            "result": "halt", "commits": [], "step": "Code break",
+            "point": "the fix needs an interface change", "evidence": "count() would take a limit"},))
+        self.outcome = self.w.run()
+
+    def test_a_bounce_halt_names_refactor(self):
+        """A bounced refactor that halts ends the run as a halt at refactor-ticket."""
+        self.assertEqual((self.outcome.status, self.outcome.station), ("halt", "refactor-ticket"))
+
+    def test_a_bounce_halt_carries_its_point(self):
+        """The halt carries the bounced refactor's own point."""
+        self.assertEqual(self.outcome.point, "the fix needs an interface change")
+
+
+class UnnamedBounceHaltTests(unittest.TestCase):
+    """A bounce halt whose session named no step restarts at `Code break`."""
+
+    def test_a_bounce_failing_twice_without_a_block_restarts_at_code_break(self):
+        """Two bounce sessions with no result block halt at step `Code break`."""
+        no_block = {"result": "none", "commits": []}
+        w = code_break_world(self, refactor=(no_block, no_block))
+        self.assertEqual(w.run().step, "Code break")
+
+    def test_a_rejected_bounce_model_restarts_at_code_break(self):
+        """A harness halt on the bounce names step `Code break`."""
+        w = code_break_world(self, refactor=({"commits": [], "api_error_status": 404},))
+        self.assertEqual(w.run().step, "Code break")
+
+    def test_a_bounce_commit_without_checks_restarts_at_code_break(self):
+        """A bounce whose commit has no CI checks halts at step `Code break`."""
+        w = code_break_world(self)
+        w.set(checks={"*": PASS, f"fix: #{N} code break": []})
+        self.assertEqual(w.run().step, "Code break")
+
+
+class SecondCodeBreakTests(unittest.TestCase):
+    def setUp(self):
+        self.w = code_break_world(self, fold=(CODE_BREAK, CODE_BREAK))
+        self.outcome = self.w.run()
+
+    def test_bounces_only_once(self):
+        """A second code break in the same run starts refactor no third time."""
+        self.assertEqual(len(calls(self.w, "refactor-ticket")), 2)
+
+    def test_goes_to_the_user(self):
+        """The code break from unit-test-ticket's rerun ends the run as its halt."""
+        self.assertEqual((len(calls(self.w, "unit-test-ticket")), self.outcome.station),
+                         (2, "unit-test-ticket"))
+
+
+class CodeBreakMarkerTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World(self)
+        self.w.red_branch()
+        self.w.commit(f"feat: #{N} implement green")
+        self.w.commit(f"refactor: #{N} refactor")
+
+    def resume_fold(self):
+        return self.w.run(resume=orc.Resume(station="unit-test-ticket", step=FOLD_STEP, answers=("go on",),
+                                            harness="claude", model="opus"))
+
+    def test_a_marker_on_the_branch_spends_the_bounce(self):
+        """A restart whose branch already holds a code break commit sends a code break to the user."""
+        self.w.commit(f"fix: #{N} code break")
+        self.w.push()
+        self.w.script("unit-test-ticket", CODE_BREAK)
+        outcome = self.resume_fold()
+        self.assertEqual((outcome.station, calls(self.w, "refactor-ticket")), ("unit-test-ticket", []))
+
+    def test_a_marker_from_the_base_branch_spends_nothing(self):
+        """A code break commit a base merge brought in leaves the bounce unspent."""
+        self.w.push()
+        advance(self.w, {"base.txt": "base\n"}, subject=f"fix: #{N} code break")
+        self.w.git("merge", "-q", "--no-edit", "origin/main")
+        self.w.push()
+        self.w.script("unit-test-ticket", CODE_BREAK)
+        self.w.script("refactor-ticket", FIX)
+        self.resume_fold()
+        self.assertEqual(len(calls(self.w, "refactor-ticket")), 1)
+
+    def test_another_issues_marker_spends_nothing(self):
+        """A code break commit naming another issue leaves the bounce unspent."""
+        self.w.commit("fix: #8 code break")
+        self.w.push()
+        self.w.script("unit-test-ticket", CODE_BREAK)
+        self.w.script("refactor-ticket", FIX)
+        self.resume_fold()
+        self.assertEqual(len(calls(self.w, "refactor-ticket")), 1)
+
+    def test_a_failed_base_lookup_sends_the_code_break_to_the_user(self):
+        """When `gh` can't name the PR's base, the bounce counts as spent."""
+        self.w.push()
+        self.w.script("unit-test-ticket", CODE_BREAK)
+        self.w.set(fail_on=["pr list"])
+        outcome = self.resume_fold()
+        self.assertEqual((outcome.status, outcome.station, calls(self.w, "refactor-ticket")),
+                         ("halt", "unit-test-ticket", []))
+
+    def test_an_unreadable_history_sends_the_code_break_to_the_user(self):
+        """When git can't list the commits past the base, the bounce counts as spent."""
+        self.w.push()
+        self.w.script("unit-test-ticket", CODE_BREAK)
+        self.w.set(prs={BRANCH: [{"number": 5, "state": "OPEN", "url": PR_URL, "baseRefName": "gone"}]})
+        outcome = self.resume_fold()
+        self.assertEqual((outcome.status, outcome.station, calls(self.w, "refactor-ticket")),
+                         ("halt", "unit-test-ticket", []))
+
+    def test_a_restart_at_the_code_break_step_needs_the_marker(self):
+        """A refactor restarted at its Code break step fails validation without a code break commit."""
+        self.w.push()
+        self.w.script("refactor-ticket", NO_FIX, NO_FIX)
+        outcome = self.w.run(resume=orc.Resume(station="refactor-ticket", step="Code break",
+                                               answers=("keep count() as it is",),
+                                               harness="claude", model="opus"))
+        self.assertEqual((outcome.status, outcome.station), ("halt", "refactor-ticket"))
+
+
+class OtherFoldHaltTests(unittest.TestCase):
+    def test_another_point_goes_to_the_user(self):
+        """A unit-test-ticket halt with any other Point ends the run as its halt, with no bounce."""
+        w = code_break_world(self, fold=(dict(CODE_BREAK, point="the acceptance file is missing"),))
+        outcome = w.run()
+        self.assertEqual((len(calls(w, "refactor-ticket")), outcome.status, outcome.station),
+                         (1, "halt", "unit-test-ticket"))
+
+    def test_a_code_break_naming_no_tests_goes_to_the_user(self):
+        """A code break whose Evidence is `none` ends the run as unit-test-ticket's halt, with no bounce."""
+        w = code_break_world(self, fold=(dict(CODE_BREAK, evidence="none"),))
+        outcome = w.run()
+        self.assertEqual((len(calls(w, "refactor-ticket")), outcome.status, outcome.station),
+                         (1, "halt", "unit-test-ticket"))
+
+
 class ResumeTests(unittest.TestCase):
     def setUp(self):
         self.w = World(self)
@@ -1592,7 +1834,8 @@ class ConflictingPrTests(unittest.TestCase):
                          (self.CONFLICT, "README.md\ntests/test_existing.py"))
 
     def run_with_a_failed_base_fetch(self):
-        """The outcome of a conflicting run whose base fetch fails, and the mocked git."""
+        """The outcome of a conflicting run whose base fetch fails, the mocked git,
+        and whether the failing fetch was reached."""
         real_git = github.git
 
         def fail_fetch(*args):
@@ -1602,18 +1845,18 @@ class ConflictingPrTests(unittest.TestCase):
 
         with mock.patch.object(github, "git", side_effect=fail_fetch) as git:
             outcome = self.run_with("CONFLICTING")
-        self.assertIn(mock.call("fetch", "origin", "main"), git.call_args_list)
-        return outcome, git
+        return outcome, git, mock.call("fetch", "origin", "main") in git.call_args_list
 
     def test_failed_base_fetch_keeps_empty_conflict_evidence(self):
         """A failed base fetch retains the conflict point with empty evidence."""
-        outcome, _ = self.run_with_a_failed_base_fetch()
-        self.assertEqual((outcome.point, outcome.evidence), (self.CONFLICT, ""))
+        outcome, _, fetched = self.run_with_a_failed_base_fetch()
+        self.assertEqual((fetched, outcome.point, outcome.evidence), (True, self.CONFLICT, ""))
 
     def test_failed_base_fetch_computes_no_paths(self):
         """A failed base fetch computes no conflicting paths."""
-        _, git = self.run_with_a_failed_base_fetch()
-        self.assertFalse(any(call.args[0] == "merge-tree" for call in git.call_args_list))
+        _, git, fetched = self.run_with_a_failed_base_fetch()
+        self.assertEqual((fetched, any(call.args[0] == "merge-tree" for call in git.call_args_list)),
+                         (True, False))
 
     def test_other_merge_tree_exits_keep_empty_conflict_evidence(self):
         """Every merge-tree exit except one retains the conflict point with empty evidence."""
@@ -1629,8 +1872,8 @@ class ConflictingPrTests(unittest.TestCase):
 
                 with mock.patch.object(github, "git", side_effect=merge_result) as git:
                     outcome = self.run_with("CONFLICTING")
-                self.assertTrue(any(call.args[0] == "merge-tree" for call in git.call_args_list))
-                self.assertEqual((outcome.point, outcome.evidence), (self.CONFLICT, ""))
+                inspected = any(call.args[0] == "merge-tree" for call in git.call_args_list)
+                self.assertEqual((inspected, outcome.point, outcome.evidence), (True, self.CONFLICT, ""))
 
     def test_conflict_inspection_leaves_local_state_untouched(self):
         """Conflict inspection preserves working files, index contents and local branch tips."""
@@ -1722,13 +1965,27 @@ class ValidateTests(unittest.TestCase):
         self.w.red_branch()
         self.before = self.w.head()
 
-    def check(self, station, *subjects, files=None, delete=(), push=True, result=None, acceptance=None):
+    def check(self, station, *subjects, files=None, delete=(), push=True, result=None, acceptance=None,
+              bounce=False):
         for subject in subjects:
             self.w.commit(subject, files, delete)
         if push:
             self.w.push()
         return orc.validate(station, N, BRANCH, self.before, block(station) if result is None else result,
-                            acceptance)
+                            acceptance, bounce=bounce)
+
+    def test_a_bounce_without_the_marker_fails(self):
+        """A bounce with no code break commit fails validation."""
+        self.assertIn("no commit for 'code break'", self.check("refactor-ticket", bounce=True).failures)
+
+    def test_a_bounce_with_the_marker_passes(self):
+        """A bounce with its code break commit passes validation."""
+        self.assertEqual(self.check("refactor-ticket", f"fix: #{N} code break", bounce=True).failures, ())
+
+    def test_a_bounce_for_another_station_raises(self):
+        """A bounce for any station but refactor-ticket is a ValueError."""
+        with self.assertRaises(ValueError):
+            self.check("unit-test-ticket", f"test: #{N} tidy and fold", bounce=True)
 
     def test_passes_a_clean_station(self):
         """A station with its block, commits, green CI and no record change passes."""
