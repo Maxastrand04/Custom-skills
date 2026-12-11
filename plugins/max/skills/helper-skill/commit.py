@@ -24,7 +24,7 @@ LEGS: dict[str, dict[str, str]] = {
     "architect-ticket": {"architect red": TICKET},
     "implement-ticket": {"implement green": TICKET},
     "refactor-ticket": {"refactor": "refactor", "regression": "fix", "spec gap": "fix",
-                        "module halt": "test"},
+                        "module halt": "test", "code break": "fix"},
     "unit-test-ticket": {"tidy and fold": "test"},
     "execute-ticket": {"red": "test", "green": TICKET, "refactor": "refactor"},
     "review-diff": {"work before review": TICKET, "smells and records": "refactor",

@@ -22,7 +22,7 @@ The first of the two sessions that make up the refactor leg of **red-green-refac
 
 Word every question and report per the `gloss-me` skill.
 
-**Commits.** Make every commit with the commit tool, resolved from this skill's directory, never with `git commit` or `git push`. Stage the files, then run `python3 ../helper-skill/commit.py refactor-ticket "<leg>" "<body>"`, where `<leg>` is `refactor`, `regression`, `spec gap` or `module halt`. The tool writes the subject and pushes. The subjects named below show each leg's default type. Add `--kind test` or `--kind docs` when the staged change is only tests or only docs. A non-zero exit is a halt.
+**Commits.** Make every commit with the commit tool, resolved from this skill's directory, never with `git commit` or `git push`. Stage the files, then run `python3 ../helper-skill/commit.py refactor-ticket "<leg>" "<body>"`, where `<leg>` is `refactor`, `regression`, `spec gap`, `module halt` or `code break`. The tool writes the subject and pushes. The subjects named below show each leg's default type. Add `--kind test` or `--kind docs` when the staged change is only tests or only docs. A non-zero exit is a halt.
 
 ## 1. Pin the work and the diff
 
@@ -219,3 +219,22 @@ Tests    covering tests green, 1 stale left red, 1 regression fixed, 2 changed a
 ```
 
 **Completion criterion:** one ticket PR comment under the `## refactor-ticket note` heading holding the eight tables, then the five lines and the handoff in chat.
+
+## Code break
+
+A **code-break bounce** sends one test-fold code break back to you. `unit-test-ticket` halted because tests outside its stale list fail, which means the code is wrong, and it never edits code. The orchestrator then starts you with a `## Code break` block naming those tests. This step runs only then, or on a restart whose Resume block names this step. Skip steps 1 to 8 and follow this step alone. A ticket gets one bounce, and your commit here is what marks it spent.
+
+1. **Pin the list.** The **break list** is every test and `check: <name>` line in the `## Code break` block, in its order. On a restart the block is gone, so read the list with `python3 ../helper-skill/ci.py failed HEAD` and leave out the stale tests in your `## refactor-ticket note`. Take the issue number from the branch name, fetch the ticket with `gh issue view <N> --comments`, and read the decisions comment.
+2. **Check the handoff.** Follow **Read CI at entry** in `../helper-skill/test-runs.md`, so `origin` has every commit. Then run only the tests on the break list, once. Halt in either of these cases:
+   - **Every one passes.** CI disagrees with a local run, and nothing here is yours to fix. Name the tests.
+   - **One is stale.** An acceptance test asserts the contrary, so it belongs to `unit-test-ticket`. Name it and the acceptance test.
+3. **Fix inside the PR.** The **PR's files** are every file `git diff <base>...HEAD` changes, three-dot, with `<base>` the ticket PR's base branch. Change only non-test files among them. Never edit a test, the acceptance file included. Two fixes are hard stops, so halt with the tests they would fix and the reason:
+   - **An interface change.** The fix would rename, reorder, add or drop a parameter of a public entry point, or change what it returns or raises.
+   - **Code outside the PR.** The fix would change a file outside the PR's files.
+
+   A `check: <name>` line is fixed when that check's command passes, such as the lint command the project's CI runs.
+4. **Run only the break list.** After the last change, run the break list's tests and the commands for its `check:` lines, once. On red, fix and run only what failed. The same test failing with the same evidence two passes running is a hard stop.
+5. **Commit.** Stage the files you changed and run `python3 ../helper-skill/commit.py refactor-ticket "code break" "<body>"`. The body names every test the fix turned green. Make exactly one commit, since the orchestrator fails a bounce that makes none. Leave your `## refactor-ticket note` as it is, so `pr-ticket` reports the fix as unreviewed.
+6. **Note it.** Follow **Decisions comment** in `../helper-skill/ticket-pr.md` for every decision the fix made, as checkboxes, since every one is code.
+
+**Completion criterion:** every test on the break list green, one `fix: #<N> code break` commit, pushed, or a halt naming the tests and the reason. End with the result block, its Step `Code break`.
