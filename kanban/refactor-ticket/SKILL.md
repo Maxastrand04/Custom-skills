@@ -6,13 +6,13 @@ disable-model-invocation: true
 
 # refactor-ticket
 
-The first of the two sessions that make up the refactor leg of **red-green-refactor**. The branch is **green** against its **acceptance file**, the one test file `architect-ticket` wrote for this ticket, and you refactor under that green. You own the code. `unit-test-ticket`, the second session, folds the acceptance file into the unit suite and tidies the tests.
+The first of the two sessions that make up the refactor leg of **red-green-refactor**. The branch is **green** against its **acceptance set**, every acceptance file `architect-ticket` added for this ticket, one per test runner, and you refactor under that green. You own the code. `unit-test-ticket`, the second session, folds the acceptance set into the unit suite and tidies the tests.
 
 **Refactor** means the behaviour is already right and only the shape changes. Before any edit, ask whether a caller would see a difference. If one would, it is not a refactor. A caller sees more than the signature. With enough callers, someone depends on every observable behaviour, such as the order of a returned list, an error message's text, a default value, or timing, so changing any of those is a behaviour change even when no signature moves. Steps 1 to 4 make the branch safe to refactor, step 5 is the refactor, and the rest records it. Wherever a step names no stop for the user, decide and act.
 
 **Orchestrated runs.** With the line `Option: orchestrated`, follow **Decisions comment** in `../helper-skill/ticket-pr.md`, and read the decisions comment before step 2. These stops change:
 
-- **Step 2, spec findings.** Fix the tests to the ticket yourself and note it. A Spec line that is itself wrong is a hard stop. When a fixed test goes red, build the missing behaviour behind the settled interface until the acceptance file is green, then commit the tests and code together as `fix: #<N> spec gap`.
+- **Step 2, spec findings.** Fix the tests to the ticket yourself and note it. A Spec line that is itself wrong is a hard stop. When a fixed test goes red, build the missing behaviour behind the settled interface until the acceptance set is green, then commit the tests and code together as `fix: #<N> spec gap`.
 - **Step 3, a regression fix that needs behaviour the ticket doesn't cover.** Choose the behaviour, fix it and note it. One that needs a signature change is a hard stop.
 - **Step 4, the module halt.** Apply your own recommendation to every item and note each. Making private a function that is public on the base branch, and deleting a test that is on the base branch, are hard stops, so halt with those items alone. A real bug found here goes in Found, not fixed, and in a note.
 - **Step 5.** Writing or amending an ADR is a hard stop. A found ADR is not.
@@ -29,12 +29,12 @@ Word every question and report per the `gloss-me` skill.
 
 The branch carries its GitHub issue number in the name, following the branch-naming convention every ticket publishes. Take the current branch, or the one the user names, extract the number, and fetch the ticket with `gh issue view <number> --comments`.
 
-**The spec is two things.** The ticket's current **Spec**, per `../helper-skill/ticket-pr.md`, is the intended bar. The **acceptance file** is the exact bar. Each test's name and docstring is one criterion. Step 2 asks whether the second is true to the first.
+**The spec is two things.** The ticket's current **Spec**, per `../helper-skill/ticket-pr.md`, is the intended bar. The **acceptance set** is the exact bar. Each test's name and docstring is one criterion. Step 2 asks whether the second is true to the first.
 
 - If the branch name carries no issue number, the convention was skipped. Ask the user which issue this closes.
 - Open or reuse the branch's **ticket PR** per `../helper-skill/ticket-pr.md`.
 
-The diff is `git diff main...HEAD`, three-dot, against the merge-base, on that branch. Substitute the base the user names if it isn't `main`. Confirm the branch resolves, the diff is non-empty, and the diff adds exactly one acceptance file. If one fails, stop and name it. Find the runner command for the whole suite, and how it runs a single test file or test.
+The diff is `git diff main...HEAD`, three-dot, against the merge-base, on that branch. Substitute the base the user names if it isn't `main`. Confirm the branch resolves, the diff is non-empty, and the diff adds at least one acceptance file. Every acceptance file it adds is the acceptance set. If one fails, stop and name it. Find each runner's command for its whole suite, and how it runs a single test file or test.
 
 Tests run per `../helper-skill/test-runs.md`. CI on the pushed head is the only full-suite run, and the steps below name every run you make.
 
@@ -51,7 +51,7 @@ The **module scope** is every non-test source file the diff changes, plus each o
 - **Does the diff meet it?** Where no test can reach the behaviour, read the code against the ticket directly.
 - **Did anything arrive the ticket never asked for?** Check it against Out of scope. Scope creep is a spec finding too.
 
-**Don't run the acceptance file here.** The branch is already green against it, and you are reading for true-to-spec, not for a pass.
+**Don't run the acceptance set here.** The branch is already green against it, and you are reading for true-to-spec, not for a pass.
 
 **Completion criterion:** every Spec line in the ticket accounted for, each one either true-to-spec or a named finding.
 
@@ -61,25 +61,25 @@ Zero findings means the spec is settled, so go to step 3. Any finding goes to th
 
 Print the findings as the **True-to-spec** table from step 8 and nothing else, then ask the user whether to fix the acceptance **tests** so they're true to the ticket. Only the tests. The ticket body is never edited here, and neither is a signature already settled on the branch. When the user says the Spec line itself is wrong, propose an amendment per `../helper-skill/ticket-pr.md` instead, and fix the tests to the amended line once it is approved.
 
-With their go-ahead, fix the tests and run the acceptance file:
+With their go-ahead, fix the tests and run the acceptance set:
 
 - **Still green.** The implementation was right and the test was merely thin. Continue to step 3.
 - **Now red.** The weak test was hiding a real gap, and a red branch is not yours to refactor. Taking it green is `implement-ticket`'s job. Hand the failing tests back and wait.
 
 ## 3. Reconcile the suite
 
-`implement-ticket` ran only the acceptance file, so CI's run on its head is the first time the ticket met every test written before it. Read that run, and run no tests to learn it:
+`implement-ticket` ran only the acceptance set, so CI's run on its head is the first time the ticket met every test written before it. Read that run, and run no tests to learn it:
 
 1. Follow **Read CI at entry** in `../helper-skill/test-runs.md`. `ci.py checks HEAD` waits with no time limit while checks run.
 2. On exit 1, run `python3 ../helper-skill/ci.py failed HEAD` for the failing tests. A `check: <name>` line is a failing check whose log names no test, such as lint. It is a regression in its own right, so fix it with the rest.
 3. On exit 3, CI ran nothing. Run the whole suite once, now, in its place. That is this station's one full-suite run.
 
-Every failing test outside the acceptance file is one of two things, and the acceptance file tells them apart:
+Every failing test outside the acceptance set is one of two things, and the acceptance set tells them apart:
 
 - **Stale.** An acceptance test asserts the contrary. **The newest requirement is the truth**, but rewriting the old test is `unit-test-ticket`'s job, so leave it red and edit nothing. Its Reconciled row is how `unit-test-ticket` finds it.
 - **A regression.** No acceptance test contradicts it, so the ticket never asked for this behaviour to change and the implementer broke it. Fix it inline when the fix stays behind the settled interface, no signature touched, then run only the tests that failed. A regression fix is not a refactor, so commit it on its own as `fix: #<N> regression`. Stop and ask when the fix would need a signature change or a behaviour the ticket doesn't cover. That is a contract problem, and taking it back through `/architect-ticket` is the user's call.
 
-A failing test inside the acceptance file means the branch isn't green. Stop and hand it back to `implement-ticket`.
+A failing test inside the acceptance set means the branch isn't green. Stop and hand it back to `implement-ticket`.
 
 **Completion criterion:** every failing test has a Reconciled row naming it stale or a regression, every regression's tests pass when run again, and every stale test is untouched.
 
@@ -229,7 +229,7 @@ A **code-break bounce** sends one test-fold code break back to you. `unit-test-t
 2. **Check the handoff.** Follow **Read CI at entry** in `../helper-skill/test-runs.md`, so `origin` has every commit. Then run only the tests on the break list, once. Halt in either of these cases:
    - **Every one passes.** CI disagrees with a local run, and nothing here is yours to fix. Name the tests.
    - **One is stale.** An acceptance test asserts the contrary, so it belongs to `unit-test-ticket`. Name it and the acceptance test.
-3. **Fix inside the PR.** The **PR's files** are every file `git diff <base>...HEAD` changes, three-dot, with `<base>` the ticket PR's base branch. Change only non-test files among them. Never edit a test, the acceptance file included. Two fixes are hard stops, so halt with the tests they would fix and the reason:
+3. **Fix inside the PR.** The **PR's files** are every file `git diff <base>...HEAD` changes, three-dot, with `<base>` the ticket PR's base branch. Change only non-test files among them. Never edit a test, the acceptance files included. Two fixes are hard stops, so halt with the tests they would fix and the reason:
    - **An interface change.** The fix would rename, reorder, add or drop a parameter of a public entry point, or change what it returns or raises.
    - **Code outside the PR.** The fix would change a file outside the PR's files.
 
