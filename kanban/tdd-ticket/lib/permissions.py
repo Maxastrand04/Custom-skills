@@ -69,7 +69,9 @@ ALLOWED_TOOLS = (
     # Common test runners.
     "Bash(python3 -m unittest:*)", "Bash(python3 -m pytest:*)", "Bash(pytest:*)",
     "Bash(uv run pytest:*)", "Bash(npm test:*)", "Bash(npm run test:*)", "Bash(pnpm test:*)",
-    "Bash(go test:*)", "Bash(cargo test:*)", "Bash(make test:*)",
+    "Bash(go test:*)", "Bash(cargo test:*)", "Bash(make test:*)", "Bash(node --test:*)",
+    # Type checkers.
+    "Bash(npm run typecheck:*)",
     # Claude Code Mods.
     "Bash(claude plugin test:*)",
     # The CI reader, in pr-ticket and its helper-skill copy. Rules don't expand ~, so
