@@ -42,6 +42,12 @@ class PromptTests(unittest.TestCase):
             with self.subTest(station=station):
                 self.assertIn("commit.py", self.prompt(station))
 
+    def test_the_prompt_names_the_commit_tool_through_the_skills_folder(self):
+        """Every station's prompt names the commit tool through `~/.claude/skills`."""
+        for station in LEGS:
+            with self.subTest(station=station):
+                self.assertIn("python3 ~/.claude/skills/helper-skill/commit.py", self.prompt(station))
+
     def test_the_prompt_names_the_stations_leg_words(self):
         """A station's prompt names every leg word on its list."""
         for station, legs in LEGS.items():
