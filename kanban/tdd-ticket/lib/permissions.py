@@ -34,6 +34,7 @@ def added_dirs(skills=SKILLS_DIR):
 
 ADDED_DIRS = (*added_dirs(SKILLS_DIR), *(folder for folder in READ_DIRS if folder != SKILLS_DIR))
 
+
 def _script_rules(script):
     """The allow rules for `script`, a path starting `~`. Rules don't expand
     `~`, so it is allowed both as written and expanded."""
@@ -133,41 +134,23 @@ def _deny_label(name, body):
 
 
 def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS):
-    """The text a Claude station session gets before its prompt, telling it
-    what it may run.
+    """Build the text that tells a Claude station session what it may run and
+    how to work within its lists. Call it when starting a session, to add the
+    text to the system prompt.
 
-    `allowed` is a sequence of allow rules, `disallowed` a mapping of deny
-    rule to the allowed form to use instead (both spelled as `claude
-    --allowedTools` spells them), and `added` a sequence of extra readable
-    folders outside the project. The text names, each once:
+    Args:
+        allowed: The allow rules, spelled as `claude --allowedTools` spells
+            them.
+        disallowed: Each deny rule, spelled the same way, mapped to the
+            allowed form a station uses instead.
+        added: The folders outside the project a station may read.
 
-    - every tool an allow rule names by name alone, such as `Skill`, and every
-      scoped search tool such as `Glob` and `Grep` with its folder;
-    - every Bash command prefix, as the command a station types, such as
-      `git status` for `Bash(git status:*)`;
-    - the project, every folder in `added`, and every file an allow rule lets
-      a station read;
-    - every folder a Write or Edit rule lets a station change, the project
-      for `./**` and the absolute folder for a `//` body, such as `/tmp`;
-    - every command, tool or location a deny rule blocks, such as `rm` for
-      `Bash(rm:*)` or `~/.ssh` for `Read(~/.ssh/**)`, beside the allowed form
-      from `disallowed`.
+    Returns:
+        The guidance text: fixed working rules, then the tools, commands and
+        folders the lists allow, then what they deny and what to use instead.
 
-    It also says, whatever the lists hold, to run every command from the
-    project root, never to `cd` into a subfolder, never to use `git -C`, to
-    read files with Read, find files with Glob, search text with Grep, and to
-    edit files with the Edit tool, never with an inline script. It says to run
-    a skill's script through the skills folder, never through the folder a
-    skill links to. It says that when a call is denied, the station reaches
-    the same end with another tool on these lists, and halts with Point
-    `tool denied` and the denied command as Evidence only when no allowed tool
-    can finish the task.
-
-    Reads nothing but its arguments, so a rule or folder edited in its inputs
-    shows up in the next call.
-
-    Raises ValueError naming the rule when a deny rule's allowed form is
-    empty.
+    Raises:
+        ValueError: A deny rule has no allowed form. The message names the rule.
     """
     tools, commands, reads, folders = [], [], [], {}
     for rule in allowed:
