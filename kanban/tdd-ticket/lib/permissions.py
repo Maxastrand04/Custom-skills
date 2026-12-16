@@ -7,14 +7,11 @@ included. Never add one to a repo's .claude/settings.json for it. See ADR-0018.
 
 import os
 
-from lib import COMMIT_TOOL
-
 
 SKILLS_DIR = "~/.claude/skills"
-# A station may name the commit tool by its real folder or through the skills folder.
-_INSTALLED_TOOL = f"{SKILLS_DIR}/helper-skill/commit.py"
-_TOOL_PATHS = dict.fromkeys((str(COMMIT_TOOL), _INSTALLED_TOOL, os.path.expanduser(_INSTALLED_TOOL)))
-_USE_THE_TOOL = f"the commit tool, `python3 {COMMIT_TOOL}`, which commits and pushes"
+# The commit tool as a station is told to run it, never by its folder in the repo.
+INSTALLED_COMMIT_TOOL = f"{SKILLS_DIR}/helper-skill/commit.py"
+_USE_THE_TOOL = f"the commit tool, `python3 {INSTALLED_COMMIT_TOOL}`, which commits and pushes"
 # Extra folders a station may read beside the project.
 # /tmp is a station's scratch space: comment bodies, checkouts of older commits.
 READ_DIRS = (SKILLS_DIR, "/tmp")
@@ -53,8 +50,9 @@ ALLOWED_TOOLS = (
     # Writing git, on the ticket branch.
     "Bash(git add:*)", "Bash(git checkout:*)",
     "Bash(git restore:*)", "Bash(git worktree:*)", "Bash(git mv:*)", "Bash(git rm:*)",
-    # Committing and pushing, which only the commit tool does.
-    *(f"Bash(python3 {path}:*)" for path in _TOOL_PATHS),
+    # Committing and pushing, which only the commit tool does. Rules don't expand ~.
+    *(f"Bash(python3 {path}:*)"
+      for path in (INSTALLED_COMMIT_TOOL, os.path.expanduser(INSTALLED_COMMIT_TOOL))),
     # The ticket and its PR. Only comment read/patch on `gh api`; no merge, no close.
     "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh pr view:*)",
     "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh pr create:*)",
@@ -155,7 +153,9 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
     It also says, whatever the lists hold, to run every command from the
     project root, never to `cd` into a subfolder, never to use `git -C`, to
     read files with Read, find files with Glob, search text with Grep, and to
-    edit files with the Edit tool, never with an inline script. It says that
+    edit files with the Edit tool, never with an inline script. It says to run
+    a skill's script through the skills folder, never through the folder a
+    skill links to. It says that
     when a call is denied, the station reaches the same end with another tool
     on these lists, and halts with Point `tool denied` and the denied command
     as Evidence only when no allowed tool can finish the task.
@@ -186,6 +186,8 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
         "Read files with Read, find files with Glob, and search text with Grep, not with shell commands.",
         "Never point git at a folder with `-C`; run git from the project root.",
         "Never pass an inline script to an interpreter through the shell; edit files with the Edit tool.",
+        f"Run a skill's script, such as `ci.py`, as `python3 {SKILLS_DIR}/<skill>/<script>`, "
+        "never through the folder a skill links to.",
         "When a call is denied, reach the same end with another tool on these lists. Halt with Point "
         "`tool denied` and the denied command as Evidence only when no allowed tool can finish the task.",
     ]

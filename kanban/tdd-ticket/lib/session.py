@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-from lib import COMMIT_TOOL
+from lib.permissions import INSTALLED_COMMIT_TOOL
 from commit import LEGS
 
 _PROMPT_FILE = Path(__file__).parent.parent / "subagent-prompt.md"
@@ -32,7 +32,7 @@ def prompt(station, issue, branch, step, answers, broken=()):
     """
     _, wrapper, resume, code_break = _PROMPT_FILE.read_text().split("\n---\n")
     for key, value in (("<station>", station), ("<N>", str(issue)), ("<branch>", branch),
-                       ("<project root>", os.getcwd()), ("<commit tool>", str(COMMIT_TOOL)),
+                       ("<project root>", os.getcwd()), ("<commit tool>", INSTALLED_COMMIT_TOOL),
                        ("<legs>", _leg_sentence(station))):
         wrapper = wrapper.replace(key, value)
     parts = [wrapper.strip(), "Option: orchestrated"]
