@@ -1265,71 +1265,60 @@ test('the session ending deletes the mailbox file', async ($, on) => {
   expect(w.files.has(path)).toBe(false)
 })
 
-// A new session after /clear
+// After /clear. The process goes on under a new session id and no `session.start` fires.
 
-/** Starts the session `/clear` opens, leaving the old session's `session.end` still to run. */
-async function startNext($: any, w: ReturnType<typeof world>) {
-  w.sessionId = 'session-2'
-  await start($)
+/** The `session.end` a `/clear` or `/resume` raises for the session it leaves. */
+async function leave($: any, reason: 'clear' | 'resume', sessionId = 'session-1') {
+  await $.session.end({ reason, sessionId })
 }
 
-/** The old session's `session.end`, landing after the new session started. */
-async function endPrevious($: any) {
-  await $.session.end({ reason: 'clear', sessionId: 'session-1' })
+for (const reason of ['clear', 'resume'] as const) {
+  test(`the mailbox is still read after a ${reason}`, async ($, on) => {
+    const w = await opened($, on)
+    await leave($, reason)
+    await deliver(w, update(1))
+    expect(w.files.has(inbox(w))).toBe(false)
+  })
 }
 
-test('the new mailbox is read within a second after the old session ends late', async ($, on) => {
+test('the pane shows stations that arrive after two clears', async ($, on) => {
   const w = await opened($, on)
-  await startNext($, w)
-  await endPrevious($)
-  await deliver(w, update(1))
-  expect(w.files.has(inbox(w))).toBe(false)
-})
-
-test('the old session ending late leaves the new mailbox file in place', async ($, on) => {
-  const w = await opened($, on)
-  await startNext($, w)
-  w.files.set(inbox(w), JSON.stringify(update(1)))
-  await endPrevious($)
-  expect(w.files.has(inbox(w))).toBe(true)
-})
-
-test('the old session ending late keeps the stations the new session read', async ($, on) => {
-  const w = await opened($, on)
-  await startNext($, w)
-  await deliver(w, update(1))
-  await endPrevious($)
+  await leave($, 'clear')
+  await leave($, 'clear', 'session-2')
   await skill($, 'tdd-ticket', '5')
+  await deliver(w, update(1))
   const ui = await mount($, 'terminal')
   expect(await ui.find({ type: 'Text', text: rowOf('implement-ticket', 'running') })).toBeDefined()
   await ui.unmount()
 })
 
-test("the new session's start deletes the old session's mailbox file", async ($, on) => {
+test('a second clear drops the stations read since the first', async ($, on) => {
   const w = await opened($, on)
-  const old = inbox(w)
-  w.files.set(old, JSON.stringify(update(1)))
-  await startNext($, w)
-  await endPrevious($)
-  expect(w.files.has(old)).toBe(false)
+  await leave($, 'clear')
+  await deliver(w, update(1))
+  await leave($, 'clear', 'session-2')
+  await skill($, 'tdd-ticket', '5')
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'Show progress' })
+  expect(await rows(ui)).toEqual([])
+  await ui.unmount()
 })
 
-test('the new mailbox is read when the old session ends before the new one starts', async ($, on) => {
+test('a clear deletes an update nobody read yet', async ($, on) => {
   const w = await opened($, on)
-  await endPrevious($)
-  await startNext($, w)
-  await deliver(w, update(1))
-  expect(w.files.has(inbox(w))).toBe(false)
+  const path = inbox(w)
+  w.files.set(path, JSON.stringify(update(1)))
+  await leave($, 'clear')
+  expect(w.files.has(path)).toBe(false)
 })
 
-test('the first session ending after two clears leaves the newest mailbox read', async ($, on) => {
+test('the process ending after a clear stops reading the mailbox', async ($, on) => {
   const w = await opened($, on)
-  await startNext($, w)
-  w.sessionId = 'session-3'
-  await start($)
-  await endPrevious($)
+  const path = inbox(w)
+  await leave($, 'clear')
+  await $.session.end({ reason: 'logout', sessionId: 'session-2' })
   await deliver(w, update(1))
-  expect(w.files.has(inbox(w))).toBe(false)
+  expect(w.files.has(path)).toBe(true)
 })
 
 test('a session that ends having opened no mailbox raises nothing', async ($, on) => {
