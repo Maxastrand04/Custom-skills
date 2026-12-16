@@ -34,6 +34,12 @@ def added_dirs(skills=SKILLS_DIR):
 
 ADDED_DIRS = (*added_dirs(SKILLS_DIR), *(folder for folder in READ_DIRS if folder != SKILLS_DIR))
 
+def _script_rules(script):
+    """The allow rules for `script`, a path starting `~`. Rules don't expand
+    `~`, so it is allowed both as written and expanded."""
+    return tuple(f"Bash(python3 {path}:*)" for path in (script, os.path.expanduser(script)))
+
+
 ALLOWED_TOOLS = (
     # Skills and pr-ticket's fresh subagent.
     "Skill", "Agent",
@@ -50,9 +56,8 @@ ALLOWED_TOOLS = (
     # Writing git, on the ticket branch.
     "Bash(git add:*)", "Bash(git checkout:*)",
     "Bash(git restore:*)", "Bash(git worktree:*)", "Bash(git mv:*)", "Bash(git rm:*)",
-    # Committing and pushing, which only the commit tool does. Rules don't expand ~.
-    *(f"Bash(python3 {path}:*)"
-      for path in (INSTALLED_COMMIT_TOOL, os.path.expanduser(INSTALLED_COMMIT_TOOL))),
+    # Committing and pushing, which only the commit tool does.
+    *_script_rules(INSTALLED_COMMIT_TOOL),
     # The ticket and its PR. Only comment read/patch on `gh api`; no merge, no close.
     "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh pr view:*)",
     "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh pr create:*)",
@@ -72,11 +77,9 @@ ALLOWED_TOOLS = (
     "Bash(npm run typecheck:*)",
     # Claude Code Mods.
     "Bash(claude plugin test:*)",
-    # The CI reader, in pr-ticket and its helper-skill copy. Rules don't expand ~, so
-    # each path is allowed both as stations write it with ~ and expanded.
-    *(f"Bash(python3 {skills}/{skill}/ci.py:*)"
-      for skills in (SKILLS_DIR, os.path.expanduser(SKILLS_DIR))
-      for skill in ("pr-ticket", "helper-skill")),
+    # The CI reader, in pr-ticket and its helper-skill copy.
+    *(rule for skill in ("pr-ticket", "helper-skill")
+      for rule in _script_rules(f"{SKILLS_DIR}/{skill}/ci.py")),
 )
 
 _SEARCH_TOOLS = ("Glob", "Grep")
@@ -155,10 +158,10 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
     read files with Read, find files with Glob, search text with Grep, and to
     edit files with the Edit tool, never with an inline script. It says to run
     a skill's script through the skills folder, never through the folder a
-    skill links to. It says that
-    when a call is denied, the station reaches the same end with another tool
-    on these lists, and halts with Point `tool denied` and the denied command
-    as Evidence only when no allowed tool can finish the task.
+    skill links to. It says that when a call is denied, the station reaches
+    the same end with another tool on these lists, and halts with Point
+    `tool denied` and the denied command as Evidence only when no allowed tool
+    can finish the task.
 
     Reads nothing but its arguments, so a rule or folder edited in its inputs
     shows up in the next call.
