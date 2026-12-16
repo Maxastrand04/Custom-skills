@@ -513,8 +513,6 @@ type Pane = {
   /** The mailbox file this session set, and the timer that reads it. */
   inbox?: string
   mailTimer?: { cancel: () => void }
-  /** The id of the latest session to open a mailbox. */
-  session?: string
   /** The orchestrator's background task id, while its run is watched. */
   taskId?: string
   /** The view the person flipped to; undefined follows whether the pane holds stations. */
@@ -728,9 +726,10 @@ async function writeDecision($: Engine, pane: Pane, id: number | undefined, deci
 
 /**
  * Sets this session's mailbox in the environment and starts reading it every second. Any file
- * already there is deleted. A mailbox another session left open is closed first, as its
- * `session.end` would. A failure, a refused `$.env.set` included, leaves the pane without
- * updates and reading no file, and raises nothing.
+ * already there is deleted. Claude Code fires `session.start` when the Mod loads and never for
+ * `/clear`, so this one mailbox serves every session the process goes on to. A failure, a
+ * refused `$.env.set` included, leaves the pane without updates and reading no file, and
+ * raises nothing.
  */
 async function openMailbox($: Engine, pane: Pane): Promise<void> {
   try {
@@ -738,7 +737,6 @@ async function openMailbox($: Engine, pane: Pane): Promise<void> {
     const dir = env.CLAUDE_PLUGIN_DATA ?? '/tmp/ticket-pane'
     const session = env.CLAUDE_CODE_SESSION_ID ?? 'session'
     const path = `${dir}/inbox-${session}.json`
-    await takeOverMailbox($, pane, session)
     pane.mailTimer?.cancel()
     pane.mailTimer = undefined
     const { deny } = await $.env.set('TICKET_PANE_INBOX', path)
@@ -749,22 +747,6 @@ async function openMailbox($: Engine, pane: Pane): Promise<void> {
   } catch {
     pane.inbox = undefined
   }
-}
-
-/**
- * Makes `session` the one holding the mailbox, so only its `session.end` closes it. When another
- * session held it, closes the mailbox that one left open.
- */
-async function takeOverMailbox($: Engine, pane: Pane, session: string): Promise<void> {
-  const previous = pane.session
-  pane.session = session
-  if (previous === undefined || previous === session) return
-  await closeMailbox($, pane)
-}
-
-/** Whether `sessionId` is the session holding the mailbox, or no session holds one yet. */
-function holdsMailbox(pane: Pane, sessionId: string): boolean {
-  return pane.session === undefined || pane.session === sessionId
 }
 
 /** Deletes any file at the mailbox `path` and makes sure its folder exists for the orchestrator to write into. */
@@ -785,14 +767,18 @@ async function readMailbox($: Engine, pane: Pane): Promise<void> {
   await invalidate($)
 }
 
-/** Ends the session's station state: stops reading, deletes the file and drops the stations. */
+/** Drops the stations and any unread update, and goes on reading the mailbox for the next session. */
+async function emptyMailbox($: Engine, pane: Pane): Promise<void> {
+  pane.stations = undefined
+  if (pane.inbox) await $.fs.remove(pane.inbox).catch(() => undefined)
+}
+
+/** Stops reading the mailbox for good, deletes the file and drops the stations. */
 async function closeMailbox($: Engine, pane: Pane): Promise<void> {
   pane.mailTimer?.cancel()
   pane.mailTimer = undefined
-  pane.stations = undefined
-  const path = pane.inbox
+  await emptyMailbox($, pane)
   pane.inbox = undefined
-  if (path) await $.fs.remove(path).catch(() => undefined)
 }
 
 /** The orchestrator's process ended: reads what it left, then turns a station still `running` to `halted`. */
@@ -856,17 +842,16 @@ async function body($: Engine, e: Parameters<Engine['ui']['resolve']>[0], pane: 
  * ticket and adds a line saying GitHub couldn't be reached.
  *
  * Station state, per ADR-0017 and ADR-0029. At `session.start` it sets
- * INBOX_ENV with `$.env.set` to a mailbox path private to this session and
+ * INBOX_ENV with `$.env.set` to a mailbox path private to this process and
  * deletes any file already there. From then on, every second for the whole
  * session, open pane or not, it reads that file: text `readUpdate` accepts
  * replaces the stations it holds and redraws; any other text is dropped and
  * the stations stay as they were. Either way it deletes the file, so the
  * stations in memory are the only copy. Closing the pane keeps them, and
  * reopening it, on any ticket, draws the latest. `session.end`, whatever its
- * reason, drops them and deletes the file. A `session.start` under another
- * session id does the same to the mailbox it takes over from. A
- * `session.end` under any id but the latest session's leaves the mailbox and
- * stations alone.
+ * reason, drops them and deletes the file. After a `clear` or a `resume` the
+ * process goes on under a new session id with no `session.start`, so the
+ * reading goes on too, at the same path. Any other reason ends it.
  *
  * The orchestrator's exit. A Bash call whose command runs
  * `orchestrator.py run` with `run_in_background` is watched once its result
@@ -963,7 +948,8 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    if (holdsMailbox(pane, e.sessionId)) await closeMailbox($, pane)
+    const goesOn = e.reason === 'clear' || e.reason === 'resume'
+    await (goesOn ? emptyMailbox($, pane) : closeMailbox($, pane))
     if (e.reason === 'clear' && pane.shown) {
       stop(pane)
       await $.ui.close({ id: PANE_ID }).catch(() => undefined)
