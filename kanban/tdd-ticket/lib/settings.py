@@ -2,6 +2,18 @@
 
 Nothing here has a default. Every station's harness, model, rerun harness and
 rerun model, and every harness's limits, come from the file. See ADR-0020.
+
+The file is JSON:
+
+    {
+      "harnesses": {"claude": {"budget_usd": 5}, "agy": {"time_cap_minutes": 30}},
+      "routes": {
+        "<level>": {
+          "<station>": {"harness": "claude", "model": "sonnet",
+                        "rerun_harness": "claude", "rerun_model": "opus"}
+        }
+      }
+    }
 """
 
 from __future__ import annotations
@@ -47,38 +59,25 @@ class Settings:
 
 
 def load(level: str, route: list[str], path: Path = SETTINGS_PATH) -> Settings:
-    """Read the settings file and check it can run `route` at `level`.
+    """Read the settings file and check it can run `route` at `level`. Call it
+    before the first station, so a bad entry stops the run before any work.
+    Reads the file and changes nothing.
 
-    The file is JSON:
+    Args:
+        level: The ticket's effort level, a key of `routes` in the file, such
+            as "major". Only its entries are checked.
+        route: The stations to run, in order. Others in the file are ignored.
+        path: The settings file.
 
-        {
-          "harnesses": {"claude": {"budget_usd": 5}},
-          "routes": {
-            "<level>": {
-              "<station>": {"harness": "claude", "model": "sonnet",
-                            "rerun_harness": "claude", "rerun_model": "opus"}
-            }
-          }
-        }
+    Returns:
+        The setting of every station on `route`, beside the limits of every
+        harness those settings name.
 
-    Reads the file and changes nothing. Checks only `level`'s route; another
-    level's entries may be missing or wrong. Stations in the file that are not
-    in `route` are ignored.
-
-    Raises SettingsError, naming what failed, when:
-
-    - the file is missing or is not valid JSON, naming the path;
-    - `routes` has no `level`, or `level` has no entry for a station in
-      `route`, naming the level and station;
-    - an entry lacks one of its four keys, or one is not a non-empty
-      string, naming the level, station and key;
-    - an entry names a harness, as harness or rerun harness, that the
-      orchestrator has no harness piece for, or whose command is not
-      installed, naming the level, station and harness;
-    - an entry names an "agy" model, as model or rerun model, that is not in
-      `lib.agy.MODELS`, naming the level, station and model;
-    - a named harness has no block under `harnesses`, or its piece rejects
-      the block's limits, naming the harness.
+    Raises:
+        SettingsError: The file can't be read, an entry is missing or
+            incomplete, an entry names an unknown or uninstalled harness or an
+            "agy" model not in `lib.agy.MODELS`, or a harness's limits block is
+            missing or unusable. The message names the file or entry at fault.
     """
     try:
         document = json.loads(path.read_text())

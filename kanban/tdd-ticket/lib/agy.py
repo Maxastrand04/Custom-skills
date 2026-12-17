@@ -9,9 +9,33 @@ import re
 import shutil
 import subprocess
 import time
+from typing import NamedTuple
 
 from lib import permissions
 from lib.harness import HarnessHalt, RunResult
+
+# The models a station may name, copied by hand from `agy models` on 1.5.32.
+MODELS = (
+    "Gemini 4 Neon (Low)",
+    "Gemini 4 Neon (Medium)",
+    "Gemini 4 Neon (High)",
+    "Gemini 4 Neon (XHigh)",
+    "Gemini 4 Carbon (Low)",
+    "Gemini 4 Carbon (Medium)",
+    "Gemini 4 Carbon (High)",
+    "Gemini 4 Hydrogen (Low)",
+    "Gemini 4 Hydrogen (Medium)",
+    "Gemini 4 Hydrogen (High)",
+    "Gemini 4 Hydrogen (XHigh)",
+    "Orchestrator (Neon)",
+    "Orchestrator (Carbon)",
+    "Claude Opus 5.5 (Low)",
+    "Claude Opus 5.5 (Medium)",
+    "Claude Opus 5.5 (High)",
+    "Claude Sonnet 5.5 (Low)",
+    "Claude Sonnet 5.5 (Medium)",
+    "Claude Sonnet 5.5 (High)",
+)
 
 _SKILLS = permissions.SKILLS_DIR
 _COMMIT_TOOL = permissions.INSTALLED_COMMIT_TOOL
@@ -58,12 +82,20 @@ def _expand(path):
 
 
 def _secret_paths():
-    """The secret folders, and the project's `.env` files by name, since agy's
-    path rules take no wildcard."""
+    """The secret folders, and the project's `.env` files by name, since nobody
+    has checked whether agy's path rules take a wildcard."""
     found = [os.path.join(root, name)
              for root, dirs, files in os.walk(os.getcwd())
              for name in (*dirs, *files) if name == ".env" or name.startswith(".env.")]
     return [*map(_expand, _SECRET_FOLDERS), _expand(".env"), *found]
+
+
+def _outside_project(folders):
+    """The `folders` a session could write to only because `agy` lets it write
+    to every added folder."""
+    project = os.path.realpath(".")
+    return [folder for folder in folders
+            if os.path.commonpath([project, folder]) not in (project, folder)]
 
 
 def _settings(skill_folders):
@@ -72,16 +104,12 @@ def _settings(skill_folders):
                 *(f"python3 {path}" for script in _SCRIPTS
                   for path in (script, os.path.expanduser(script)))]
     reads = [*map(_expand, _READABLE), *skill_folders]
-    project = os.path.realpath(".")
-    # An added folder is writable to agy, so linked skills outside the project are denied.
-    outside = [folder for folder in skill_folders
-               if os.path.commonpath([project, folder]) not in (project, folder)]
     allow = [*(f"command({command})" for command in commands),
              *(f"read_file({path})" for path in reads),
              *(f"write_file({_expand(path)})" for path in _WRITABLE)]
     deny = [*(f"command({command})" for command in _DENIED_COMMANDS),
             *(f"read_file({path})" for path in _secret_paths()),
-            *(f"write_file({path})" for path in outside)]
+            *(f"write_file({path})" for path in _outside_project(skill_folders))]
     return {"toolPermission": "request-review", "permissions": {"allow": allow, "deny": deny}}
 
 
@@ -125,6 +153,10 @@ def _events(output):
             yield event
 
 
+def _one_line(text):
+    return " ".join(str(text).split())
+
+
 def _unlisted_call(event):
     """The line naming the call on neither list that `event` reports, or None."""
     step = event.get("step_update") or {}
@@ -133,30 +165,58 @@ def _unlisted_call(event):
         return None
     given = info.get("parameters") or {}
     target = given.get("CommandLine") or given.get("Path") or next(iter(given.values()), "")
-    return f"{info.get('name', '')}({' '.join(str(target).split())})"
+    return f"{info.get('name', '')}({_one_line(target)})"
 
-# The models a station may name, copied by hand from `agy models` on 1.5.32.
-MODELS = (
-    "Gemini 4 Neon (Low)",
-    "Gemini 4 Neon (Medium)",
-    "Gemini 4 Neon (High)",
-    "Gemini 4 Neon (XHigh)",
-    "Gemini 4 Carbon (Low)",
-    "Gemini 4 Carbon (Medium)",
-    "Gemini 4 Carbon (High)",
-    "Gemini 4 Hydrogen (Low)",
-    "Gemini 4 Hydrogen (Medium)",
-    "Gemini 4 Hydrogen (High)",
-    "Gemini 4 Hydrogen (XHigh)",
-    "Orchestrator (Neon)",
-    "Orchestrator (Carbon)",
-    "Claude Opus 5.5 (Low)",
-    "Claude Opus 5.5 (Medium)",
-    "Claude Opus 5.5 (High)",
-    "Claude Sonnet 5.5 (Low)",
-    "Claude Sonnet 5.5 (Medium)",
-    "Claude Sonnet 5.5 (High)",
-)
+
+class _Part(NamedTuple):
+    """What one `agy` process left of a station run. A resumed run has several."""
+
+    message: str = ""
+    error: str = ""
+    unlisted: tuple[str, ...] = ()
+    conversation: str = ""
+
+    def ended_early(self):
+        """True when an unlisted call ended the session, so it can be resumed
+        (ADR-0035). An empty message without such a call is a crash."""
+        return bool(not self.message and self.unlisted and self.conversation)
+
+
+def _read_part(proc):
+    """The `_Part` a finished process printed, its message and conversation
+    left empty when the process failed."""
+    events = list(_events(proc.stdout))
+    result = next((e["result"] for e in reversed(events) if e.get("result")), {})
+    error = str(result.get("error") or "")
+    unlisted = tuple(call for call in map(_unlisted_call, events) if call)
+    if proc.returncode or result.get("status") != "SUCCESS":
+        return _Part(error=error, unlisted=unlisted)
+    return _Part(result.get("response") or "", error, unlisted, result.get("conversation_id") or "")
+
+
+def _run_part(command, text, seconds):
+    """Run one `agy` process on `text`, capped at `seconds`. One that can't
+    start or never exits leaves an empty `_Part`."""
+    try:
+        proc = subprocess.run(
+            [*command, "--print-timeout", f"{max(1, int(seconds * 1000))}ms", "--print", text],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=seconds + _GRACE_SECONDS)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return _Part()
+    return _read_part(proc)
+
+
+def _command(model):
+    """The `agy` command line every process of one station run shares."""
+    skill_folders = [os.path.realpath(os.path.expanduser(folder))
+                     for folder in permissions.added_dirs()]
+    command = ["agy", "--model", model, "--mode", "accept-edits",
+               "--disable-slash-commands", "--output-format", "stream-json",
+               "--settings", json.dumps(_settings(skill_folders))]
+    for folder in (*skill_folders, "/tmp"):
+        command += ["--add-dir", folder]
+    return command
 
 
 class Agy:
@@ -213,43 +273,20 @@ class Agy:
             HarnessHalt: `agy` rejected `model`. Its evidence is the error line
                 `agy` printed.
         """
-        skill_folders = [os.path.realpath(os.path.expanduser(folder))
-                         for folder in permissions.added_dirs()]
-        command = ["agy", "--model", model, "--mode", "accept-edits",
-                   "--disable-slash-commands", "--output-format", "stream-json",
-                   "--settings", json.dumps(_settings(skill_folders))]
-        for folder in (*skill_folders, "/tmp"):
-            command += ["--add-dir", folder]
-
+        command = _command(model)
         deadline = time.monotonic() + self._seconds
-        denied = {}  # a dict for its order
+        denied = {}
         text, resume = _station_prompt(prompt), []
         while (left := deadline - time.monotonic()) > 0:
-            try:
-                proc = subprocess.run(
-                    [*command, *resume, "--print-timeout", f"{max(1, int(left * 1000))}ms",
-                     "--print", text],
-                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                    timeout=left + _GRACE_SECONDS)
-            except (OSError, ValueError, subprocess.SubprocessError):
+            part = _run_part([*command, *resume], text, left)
+            if _REJECTED in part.error:
+                raise HarnessHalt(f"agy rejected the model {model}", _one_line(part.error))
+            denied.update(dict.fromkeys(part.unlisted))
+            if part.message:
+                return RunResult(part.message, tuple(denied))
+            if not part.ended_early():
                 break
-            events = list(_events(proc.stdout))
-            result = next((e["result"] for e in reversed(events) if e.get("result")), {})
-            error = str(result.get("error") or "")
-            if _REJECTED in error:
-                raise HarnessHalt(f"agy rejected the model {model}", " ".join(error.split()))
-            asked = [call for call in map(_unlisted_call, events) if call]
-            denied.update(dict.fromkeys(asked))
-            if proc.returncode or result.get("status") != "SUCCESS":
-                break
-            if result.get("response"):
-                return RunResult(result["response"], tuple(denied))
-            # Empty after a denial is agy ending the session early (ADR-0035);
-            # empty without one is a crash.
-            conversation = result.get("conversation_id")
-            if not asked or not conversation:
-                break
-            resume = ["--conversation", conversation]
-            text = (f"The call {asked[-1]} was denied. Don't ask for it again. Reach the same "
+            resume = ["--conversation", part.conversation]
+            text = (f"The call {part.unlisted[-1]} was denied. Don't ask for it again. Reach the same "
                     "end with a tool on your lists and finish the station.")
         return RunResult("", tuple(denied))
