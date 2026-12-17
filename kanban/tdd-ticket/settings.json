@@ -2,6 +2,9 @@
   "harnesses": {
     "claude": {
       "budget_usd": 5
+    },
+    "agy": {
+      "time_cap_minutes": 30
     }
   },
   "routes": {

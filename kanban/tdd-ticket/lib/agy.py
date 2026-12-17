@@ -2,7 +2,138 @@
 
 from __future__ import annotations
 
-from lib.harness import RunResult
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import time
+
+from lib import permissions
+from lib.harness import HarnessHalt, RunResult
+
+_SKILLS = permissions.SKILLS_DIR
+_COMMIT_TOOL = permissions.INSTALLED_COMMIT_TOOL
+_SCRIPTS = (_COMMIT_TOOL, f"{_SKILLS}/pr-ticket/ci.py", f"{_SKILLS}/helper-skill/ci.py")
+
+# The commands a station may run, as the inside of agy's `command(...)` rule:
+# leading words, or after `regex:` one pattern per word.
+_COMMANDS = (
+    "git status", "git log", "git diff", "git show", "git blame", "git branch",
+    "git rev-list", "git rev-parse", "git fetch", "git ls-tree",
+    "git add", "git checkout", "git restore", "git worktree", "git mv", "git rm",
+    "gh issue view", "gh issue comment", "gh pr view", "gh pr list", "gh pr checks",
+    "gh pr create", "gh pr comment", "gh pr edit", "gh pr ready", "gh pr reopen", "gh repo view",
+    r"regex:gh api repos/[^/]+/[^/]+/issues/[^/]+/comments.*",
+    r"regex:gh api -X GET repos/[^/]+/[^/]+/issues/[^/]+/comments.*",
+    r"regex:gh api -X (GET|PATCH) repos/[^/]+/[^/]+/issues/comments/[^/]+",
+    "python3 -m unittest", "python3 -m pytest", "pytest", "uv run pytest", "npm test",
+    "npm run test", "pnpm test", "go test", "cargo test", "make test", "node --test",
+    "npm run typecheck", "claude plugin test",
+)
+
+# Each denied command, with what a station does instead. A deny rule wins.
+_USE_THE_TOOL = f"the commit tool, `python3 {_COMMIT_TOOL}`, which commits and pushes"
+_DENIED_COMMANDS = {
+    "git commit": _USE_THE_TOOL,
+    "git push": _USE_THE_TOOL,
+    "rm": "`git rm`",
+}
+_SECRET_FOLDERS = ("~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh")
+
+# Resolved against the project and the home folder at run time.
+_READABLE = (".", "/tmp", _SKILLS, "~/.claude/glossary.md")
+_WRITABLE = (".", "/tmp")
+
+# agy's own message for a call no rule covers. A deny rule's differs.
+_UNLISTED = "user denied permission"
+_REJECTED = "invalid model selection"
+# How long past its own `--print-timeout` a process may take to exit.
+_GRACE_SECONDS = 60
+
+
+def _expand(path):
+    return os.path.abspath(os.path.expanduser(path))
+
+
+def _secret_paths():
+    """The secret folders, and the project's `.env` files by name, since agy's
+    path rules take no wildcard."""
+    found = [os.path.join(root, name)
+             for root, dirs, files in os.walk(os.getcwd())
+             for name in (*dirs, *files) if name == ".env" or name.startswith(".env.")]
+    return [*map(_expand, _SECRET_FOLDERS), _expand(".env"), *found]
+
+
+def _settings(skill_folders):
+    """The settings one session starts with, its allow and deny lists included."""
+    commands = [*_COMMANDS,
+                *(f"python3 {path}" for script in _SCRIPTS
+                  for path in (script, os.path.expanduser(script)))]
+    reads = [*map(_expand, _READABLE), *skill_folders]
+    project = os.path.realpath(".")
+    # An added folder is writable to agy, so linked skills outside the project are denied.
+    outside = [folder for folder in skill_folders
+               if os.path.commonpath([project, folder]) not in (project, folder)]
+    allow = [*(f"command({command})" for command in commands),
+             *(f"read_file({path})" for path in reads),
+             *(f"write_file({_expand(path)})" for path in _WRITABLE)]
+    deny = [*(f"command({command})" for command in _DENIED_COMMANDS),
+            *(f"read_file({path})" for path in _secret_paths()),
+            *(f"write_file({path})" for path in outside)]
+    return {"toolPermission": "request-review", "permissions": {"allow": allow, "deny": deny}}
+
+
+def _guidance():
+    """The text telling a session what its lists allow."""
+    scripts = [f"python3 {script}" for script in _SCRIPTS]
+    plain = [c.removeprefix("regex:") for c in (*_COMMANDS, *scripts)]
+    return "\n".join([
+        "Nobody can approve a request in this session. Use only what is listed here.",
+        "Run every command from the project root, one command per call.",
+        "When a call is denied, reach the same end with another tool on these lists.",
+        "", "Commands you may run, with any arguments after them:",
+        *(f"- `{command}`" for command in plain),
+        "", f"You may read the project, /tmp and {_SKILLS}. You may change the project and /tmp.",
+        "", "Denied, each with what to use instead:",
+        *(f"- `{command}`: use {instead}" for command, instead in _DENIED_COMMANDS.items()),
+        "- secret locations and `.env` files: use nothing",
+    ])
+
+
+def _station_prompt(prompt):
+    """`prompt` under the session's guidance and the path of its skill file,
+    which `agy` must read in place of expanding the slash command (ADR-0036)."""
+    parts = [_guidance()]
+    station = re.search(r"^/([\w-]+)", prompt, re.M)
+    if station:
+        folder = f"{_SKILLS}/{station.group(1)}"
+        parts.append(f"Your skill is `{folder}/SKILL.md`. Read that file and follow it. "
+                     f"Its relative paths start from `{folder}`. Don't use another copy of the skill.")
+    return "\n\n".join([*parts, prompt])
+
+
+def _events(output):
+    """The JSON objects in `stream-json` output, one per line."""
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _unlisted_call(event):
+    """The line naming the call on neither list that `event` reports, or None."""
+    step = event.get("step_update") or {}
+    info = step.get("tool_info") or {}
+    if step.get("state") != "ERROR" or _UNLISTED not in (info.get("error") or {}).get("message", ""):
+        return None
+    given = info.get("parameters") or {}
+    target = given.get("CommandLine") or given.get("Path") or next(iter(given.values()), "")
+    return f"{info.get('name', '')}({' '.join(str(target).split())})"
 
 # The models a station may name, copied by hand from `agy models` on 1.5.32.
 MODELS = (
@@ -49,7 +180,10 @@ class Agy:
             ValueError: `time_cap_minutes` is missing, is not a number, or is
                 not above zero. The message names the key.
         """
-        raise NotImplementedError
+        cap = limits.get("time_cap_minutes") if isinstance(limits, dict) else None
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap < math.inf:
+            raise ValueError(f"time_cap_minutes must be a number above zero, not {cap!r}")
+        self._seconds = cap * 60
 
     def installed(self) -> bool:
         """Say whether `agy` is on PATH. The settings check calls it before
@@ -58,7 +192,7 @@ class Agy:
         Returns:
             True when the command is there.
         """
-        raise NotImplementedError
+        return shutil.which("agy") is not None
 
     def run(self, model: str, prompt: str) -> RunResult:
         """Run one station headless in `agy`, in the current directory, and wait
@@ -79,4 +213,43 @@ class Agy:
             HarnessHalt: `agy` rejected `model`. Its evidence is the error line
                 `agy` printed.
         """
-        raise NotImplementedError
+        skill_folders = [os.path.realpath(os.path.expanduser(folder))
+                         for folder in permissions.added_dirs()]
+        command = ["agy", "--model", model, "--mode", "accept-edits",
+                   "--disable-slash-commands", "--output-format", "stream-json",
+                   "--settings", json.dumps(_settings(skill_folders))]
+        for folder in (*skill_folders, "/tmp"):
+            command += ["--add-dir", folder]
+
+        deadline = time.monotonic() + self._seconds
+        denied = {}  # a dict for its order
+        text, resume = _station_prompt(prompt), []
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                proc = subprocess.run(
+                    [*command, *resume, "--print-timeout", f"{max(1, int(left * 1000))}ms",
+                     "--print", text],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    timeout=left + _GRACE_SECONDS)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                break
+            events = list(_events(proc.stdout))
+            result = next((e["result"] for e in reversed(events) if e.get("result")), {})
+            error = str(result.get("error") or "")
+            if _REJECTED in error:
+                raise HarnessHalt(f"agy rejected the model {model}", " ".join(error.split()))
+            asked = [call for call in map(_unlisted_call, events) if call]
+            denied.update(dict.fromkeys(asked))
+            if proc.returncode or result.get("status") != "SUCCESS":
+                break
+            if result.get("response"):
+                return RunResult(result["response"], tuple(denied))
+            # Empty after a denial is agy ending the session early (ADR-0035);
+            # empty without one is a crash.
+            conversation = result.get("conversation_id")
+            if not asked or not conversation:
+                break
+            resume = ["--conversation", conversation]
+            text = (f"The call {asked[-1]} was denied. Don't ask for it again. Reach the same "
+                    "end with a tool on your lists and finish the station.")
+        return RunResult("", tuple(denied))

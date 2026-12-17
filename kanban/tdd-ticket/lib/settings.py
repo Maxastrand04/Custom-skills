@@ -11,6 +11,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 from lib import harness
+from lib.agy import MODELS, Agy
 
 SETTINGS_PATH = Path(__file__).parent.parent / "settings.json"
 
@@ -107,6 +108,10 @@ def load(level: str, route: list[str], path: Path = SETTINGS_PATH) -> Settings:
             if not piece.installed():
                 raise SettingsError(f"{where} names the harness {name}, which is not installed")
             limits[name] = blocks[name]
+        for name, model in ((setting.harness, setting.model),
+                            (setting.rerun_harness, setting.rerun_model)):
+            if name == Agy.name and model not in MODELS:
+                raise SettingsError(f"{where} names the unknown agy model {model}")
     return Settings(stations=stations, limits=limits)
 
 
