@@ -7,14 +7,11 @@ included. Never add one to a repo's .claude/settings.json for it. See ADR-0018.
 
 import os
 
-from lib import COMMIT_TOOL
-
 
 SKILLS_DIR = "~/.claude/skills"
-# A station may name the commit tool by its real folder or through the skills folder.
-_INSTALLED_TOOL = f"{SKILLS_DIR}/helper-skill/commit.py"
-_TOOL_PATHS = dict.fromkeys((str(COMMIT_TOOL), _INSTALLED_TOOL, os.path.expanduser(_INSTALLED_TOOL)))
-_USE_THE_TOOL = f"the commit tool, `python3 {COMMIT_TOOL}`, which commits and pushes"
+# The commit tool as a station is told to run it, never by its folder in the repo.
+INSTALLED_COMMIT_TOOL = f"{SKILLS_DIR}/helper-skill/commit.py"
+_USE_THE_TOOL = f"the commit tool, `python3 {INSTALLED_COMMIT_TOOL}`, which commits and pushes"
 # Extra folders a station may read beside the project.
 # /tmp is a station's scratch space: comment bodies, checkouts of older commits.
 READ_DIRS = (SKILLS_DIR, "/tmp")
@@ -37,6 +34,13 @@ def added_dirs(skills=SKILLS_DIR):
 
 ADDED_DIRS = (*added_dirs(SKILLS_DIR), *(folder for folder in READ_DIRS if folder != SKILLS_DIR))
 
+
+def _script_rules(script):
+    """The allow rules for `script`, a path starting `~`. Rules don't expand
+    `~`, so it is allowed both as written and expanded."""
+    return tuple(f"Bash(python3 {path}:*)" for path in (script, os.path.expanduser(script)))
+
+
 ALLOWED_TOOLS = (
     # Skills and pr-ticket's fresh subagent.
     "Skill", "Agent",
@@ -54,7 +58,7 @@ ALLOWED_TOOLS = (
     "Bash(git add:*)", "Bash(git checkout:*)",
     "Bash(git restore:*)", "Bash(git worktree:*)", "Bash(git mv:*)", "Bash(git rm:*)",
     # Committing and pushing, which only the commit tool does.
-    *(f"Bash(python3 {path}:*)" for path in _TOOL_PATHS),
+    *_script_rules(INSTALLED_COMMIT_TOOL),
     # The ticket and its PR. Only comment read/patch on `gh api`; no merge, no close.
     "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh pr view:*)",
     "Bash(gh pr list:*)", "Bash(gh pr checks:*)", "Bash(gh pr create:*)",
@@ -74,11 +78,9 @@ ALLOWED_TOOLS = (
     "Bash(npm run typecheck:*)",
     # Claude Code Mods.
     "Bash(claude plugin test:*)",
-    # The CI reader, in pr-ticket and its helper-skill copy. Rules don't expand ~, so
-    # each path is allowed both as stations write it with ~ and expanded.
-    *(f"Bash(python3 {skills}/{skill}/ci.py:*)"
-      for skills in (SKILLS_DIR, os.path.expanduser(SKILLS_DIR))
-      for skill in ("pr-ticket", "helper-skill")),
+    # The CI reader, in pr-ticket and its helper-skill copy.
+    *(rule for skill in ("pr-ticket", "helper-skill")
+      for rule in _script_rules(f"{SKILLS_DIR}/{skill}/ci.py")),
 )
 
 _SEARCH_TOOLS = ("Glob", "Grep")
@@ -132,39 +134,23 @@ def _deny_label(name, body):
 
 
 def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS):
-    """The text a Claude station session gets before its prompt, telling it
-    what it may run.
+    """Build the text that tells a Claude station session what it may run and
+    how to work within its lists. Call it when starting a session, to add the
+    text to the system prompt.
 
-    `allowed` is a sequence of allow rules, `disallowed` a mapping of deny
-    rule to the allowed form to use instead (both spelled as `claude
-    --allowedTools` spells them), and `added` a sequence of extra readable
-    folders outside the project. The text names, each once:
+    Args:
+        allowed: The allow rules, spelled as `claude --allowedTools` spells
+            them.
+        disallowed: Each deny rule, spelled the same way, mapped to the
+            allowed form a station uses instead.
+        added: The folders outside the project a station may read.
 
-    - every tool an allow rule names by name alone, such as `Skill`, and every
-      scoped search tool such as `Glob` and `Grep` with its folder;
-    - every Bash command prefix, as the command a station types, such as
-      `git status` for `Bash(git status:*)`;
-    - the project, every folder in `added`, and every file an allow rule lets
-      a station read;
-    - every folder a Write or Edit rule lets a station change, the project
-      for `./**` and the absolute folder for a `//` body, such as `/tmp`;
-    - every command, tool or location a deny rule blocks, such as `rm` for
-      `Bash(rm:*)` or `~/.ssh` for `Read(~/.ssh/**)`, beside the allowed form
-      from `disallowed`.
+    Returns:
+        The guidance text: fixed working rules, then the tools, commands and
+        folders the lists allow, then what they deny and what to use instead.
 
-    It also says, whatever the lists hold, to run every command from the
-    project root, never to `cd` into a subfolder, never to use `git -C`, to
-    read files with Read, find files with Glob, search text with Grep, and to
-    edit files with the Edit tool, never with an inline script. It says that
-    when a call is denied, the station reaches the same end with another tool
-    on these lists, and halts with Point `tool denied` and the denied command
-    as Evidence only when no allowed tool can finish the task.
-
-    Reads nothing but its arguments, so a rule or folder edited in its inputs
-    shows up in the next call.
-
-    Raises ValueError naming the rule when a deny rule's allowed form is
-    empty.
+    Raises:
+        ValueError: A deny rule has no allowed form. The message names the rule.
     """
     tools, commands, reads, folders = [], [], [], {}
     for rule in allowed:
@@ -186,6 +172,8 @@ def guidance(allowed=ALLOWED_TOOLS, disallowed=DISALLOWED_TOOLS, added=READ_DIRS
         "Read files with Read, find files with Glob, and search text with Grep, not with shell commands.",
         "Never point git at a folder with `-C`; run git from the project root.",
         "Never pass an inline script to an interpreter through the shell; edit files with the Edit tool.",
+        f"Run a skill's script, such as `ci.py`, as `python3 {SKILLS_DIR}/<skill>/<script>`, "
+        "never through the folder a skill links to.",
         "When a call is denied, reach the same end with another tool on these lists. Halt with Point "
         "`tool denied` and the denied command as Evidence only when no allowed tool can finish the task.",
     ]

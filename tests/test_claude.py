@@ -132,7 +132,7 @@ class RunTests(unittest.TestCase):
 
     def test_the_commit_tool_call_is_listed(self):
         """A station's call to the commit tool by its installed path is covered by the allow list."""
-        tool = Path(__file__).resolve().parent.parent / "kanban/helper-skill/commit.py"
+        tool = "~/.claude/skills/helper-skill/commit.py"
         self.deny(denial("Bash", command=f"python3 {tool} refactor-ticket refactor tidy"))
         self.assertEqual(self.unlisted(), ())
 

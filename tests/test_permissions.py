@@ -185,6 +185,20 @@ class GuidanceTests(unittest.TestCase):
         """A station session's guidance names Grep for searching text."""
         self.assertIn("search text with Grep", guidance())
 
+    def test_says_to_run_skill_scripts_through_the_skills_folder(self):
+        """A station session's guidance tells it to run a skill's script through `~/.claude/skills`."""
+        self.assertIn("python3 ~/.claude/skills/<skill>/<script>", guidance((), {}, ()))
+
+    def test_says_never_to_run_a_script_through_a_linked_folder(self):
+        """A station session's guidance tells it never to run a script through the folder a skill links to."""
+        self.assertIn("never through the folder a skill links to", guidance((), {}, ()))
+
+    def test_names_the_installed_commit_tool_in_place_of_plain_commit_and_push(self):
+        """The guidance's `git commit` and `git push` lines name the commit tool through `~/.claude/skills`."""
+        for command in ("git commit", "git push"):
+            with self.subTest(command=command):
+                self.assertIn("python3 ~/.claude/skills/helper-skill/commit.py", self.line_for(command))
+
     def line_for(self, command):
         lines = [line for line in guidance().splitlines() if line.startswith(f"- `{command}`: use")]
         self.assertEqual(len(lines), 1, f"no deny line for {command}")
@@ -275,6 +289,12 @@ class AllowedCommandTests(unittest.TestCase):
         for path in (installed, os.path.expanduser(installed)):
             with self.subTest(path=path):
                 self.assertTrue(allowed_without_asking(f"python3 {path} refactor-ticket refactor tidy"))
+
+    def test_no_rule_allows_a_script_at_its_real_repo_path(self):
+        """No allow rule covers a skill's script named by its folder in the repo."""
+        for script in ("helper-skill/commit.py", "helper-skill/ci.py", "pr-ticket/ci.py"):
+            with self.subTest(script=script):
+                self.assertFalse(allowed_without_asking(f"python3 {ROOT / 'kanban' / script} HEAD"))
 
     def test_an_inline_script_stays_denied(self):
         """No allow rule covers an interpreter running an inline or piped script, so it still halts."""
