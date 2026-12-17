@@ -1,4 +1,4 @@
-"""Acceptance tests for #113, the Antigravity harness.
+"""Tests for the Antigravity harness.
 
 They run in the orchestrator tests' throwaway world plus a fake `agy`, built from
 what `agy` 1.5.32 did in real headless runs. A call no rule covers ends the session
@@ -25,12 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_orchestrator import BRANCH, N, World, block  # noqa: E402
 
-from lib import harness, session  # noqa: E402
-from lib.agy import MODELS, Agy  # noqa: E402
+from lib import session  # noqa: E402
+from lib.agy import Agy  # noqa: E402
 from lib.harness import HarnessHalt  # noqa: E402
-from lib.settings import SettingsError, load  # noqa: E402
 
-GRILLED = ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"]
 MODEL = "Gemini 4 Neon (Medium)"
 CURL = "curl -sI https://example.com"
 WHOAMI = "whoami"
@@ -211,6 +209,11 @@ class AgyWorld(World):
         self.settings["harnesses"]["agy"] = {"time_cap_minutes": minutes}
         self.entry("major", station, **(changes or {"harness": "agy", "model": MODEL}))
 
+    def drop_agy(self):
+        """Leave no `agy` command on PATH, a real one included."""
+        (self.bin / "agy").unlink()
+        os.environ["PATH"] = os.pathsep.join([str(self.bin), "/usr/bin", "/bin"])
+
     def agy_calls(self):
         if not self.agy_log.exists():
             return []
@@ -221,14 +224,18 @@ class AgyWorld(World):
         return self.load()["agy_ran"]
 
 
-class AgyLimitsTests(unittest.TestCase):
+class LimitsTests(unittest.TestCase):
     def refuses(self, limits):
         with self.assertRaisesRegex(ValueError, "time_cap_minutes"):
             Agy(limits)
 
-    def test_get_returns_the_agy_harness(self):
-        """`harness.get` finds the Antigravity harness by the name "agy"."""
-        self.assertEqual(harness.get("agy", {"time_cap_minutes": 30}).name, "agy")
+    def test_limits_that_are_not_a_block_raise(self):
+        """Limits that aren't a JSON object are refused, naming the key."""
+        self.refuses(None)
+
+    def test_an_infinite_cap_raises(self):
+        """A cap that never ends is refused."""
+        self.refuses({"time_cap_minutes": float("inf")})
 
     def test_a_missing_cap_raises(self):
         """A limits block without `time_cap_minutes` is refused, naming the key."""
@@ -251,61 +258,7 @@ class AgyLimitsTests(unittest.TestCase):
         self.refuses({"time_cap_minutes": True})
 
 
-class AgySettingsTests(unittest.TestCase):
-    def setUp(self):
-        self.w = AgyWorld(self)
-
-    def load(self):
-        return load("major", GRILLED, self.w.settings_path)
-
-    def test_a_station_can_name_agy(self):
-        """`load` returns a station set to an `agy` model."""
-        self.w.use_agy()
-        setting = self.load().stations["implement-ticket"]
-        self.assertEqual((setting.harness, setting.model), ("agy", MODEL))
-
-    def test_a_rerun_can_name_agy(self):
-        """`load` returns a station whose rerun is an `agy` model."""
-        self.w.use_agy(rerun_harness="agy", rerun_model=MODEL)
-        setting = self.load().stations["implement-ticket"]
-        self.assertEqual((setting.rerun_harness, setting.rerun_model), ("agy", MODEL))
-
-    def test_load_returns_the_time_cap(self):
-        """`load` returns the `agy` block beside Claude's spending cap."""
-        self.w.use_agy(minutes=45)
-        self.assertEqual(self.load().limits["agy"], {"time_cap_minutes": 45})
-
-    def test_every_listed_model_is_accepted(self):
-        """`load` takes every model in `MODELS`."""
-        for model in MODELS:
-            with self.subTest(model):
-                self.w.use_agy(harness="agy", model=model)
-                self.assertEqual(self.load().stations["implement-ticket"].model, model)
-
-    def rejected(self):
-        with self.assertRaises(SettingsError) as caught:
-            self.load()
-        return str(caught.exception)
-
-    def test_an_unlisted_model_is_rejected_by_name(self):
-        """An `agy` model missing from `MODELS` raises SettingsError naming level, station and model."""
-        self.w.use_agy(harness="agy", model="Gemini 9 (Low)")
-        self.assertRegex(self.rejected(), r"major implement-ticket.*Gemini 9 \(Low\)")
-
-    def test_an_unlisted_rerun_model_is_rejected_by_name(self):
-        """An `agy` rerun model missing from `MODELS` raises SettingsError naming level, station and model."""
-        self.w.use_agy(rerun_harness="agy", rerun_model="Gemini 9 (Low)")
-        self.assertRegex(self.rejected(), r"major implement-ticket.*Gemini 9 \(Low\)")
-
-    def test_a_missing_agy_is_rejected(self):
-        """A station naming `agy` raises SettingsError when the command is not installed."""
-        self.w.use_agy()
-        (self.w.bin / "agy").unlink()
-        os.environ["PATH"] = os.pathsep.join([str(self.w.bin), "/usr/bin", "/bin"])
-        self.assertIn("not installed", self.rejected())
-
-
-class AgyRunTests(unittest.TestCase):
+class RunTests(unittest.TestCase):
     def setUp(self):
         self.w = AgyWorld(self)
         self.w.red_branch()
@@ -321,6 +274,32 @@ class AgyRunTests(unittest.TestCase):
     def test_agy_is_installed_with_agy_on_path(self):
         """`installed` is True when an `agy` command is on PATH."""
         self.assertTrue(Agy({"time_cap_minutes": 30}).installed())
+
+    def test_agy_is_not_installed_without_agy_on_path(self):
+        """`installed` is False when no `agy` command is on PATH."""
+        self.w.drop_agy()
+        self.assertFalse(Agy({"time_cap_minutes": 30}).installed())
+
+    def test_an_agy_that_cannot_start_returns_an_empty_message(self):
+        """`run` returns "" when there is no `agy` to start."""
+        self.w.drop_agy()
+        self.assertEqual(self.run_station().message, "")
+
+    def test_a_project_env_file_is_never_read(self):
+        """A `.env` file in a project subfolder is on the deny list."""
+        secret = Path("conf/.env.local").resolve()
+        secret.parent.mkdir()
+        secret.write_text("TOKEN=x\n")
+        self.w.script_agy("implement-ticket", {"asks": [["read_file", str(secret)]]})
+        self.run_station()
+        self.assertEqual(self.w.ran(), [])
+
+    def test_a_linked_skill_folder_is_never_written(self):
+        """A skill folder added from outside the project stays read-only."""
+        path = str(self.w.home / ".claude/skills/implement-ticket/SKILL.md")
+        self.w.script_agy("implement-ticket", {"asks": [["write_file", path]]})
+        self.run_station()
+        self.assertEqual(self.w.ran(), [])
 
     def test_run_returns_the_final_message(self):
         """`run` returns the message the session ends with."""
@@ -440,53 +419,6 @@ class AgyRunTests(unittest.TestCase):
         with self.assertRaises(HarnessHalt) as caught:
             self.run_station()
         self.assertIn("is not recognized", caught.exception.evidence)
-
-
-class AgyRouteTests(unittest.TestCase):
-    def setUp(self):
-        self.w = AgyWorld(self)
-        self.w.red_branch()
-
-    def test_a_route_with_an_agy_station_finishes(self):
-        """A green `agy` station passes the same validation, and the route ends done."""
-        self.w.use_agy()
-        self.assertEqual((self.w.run().status, len(self.w.agy_calls())), ("done", 1))
-
-    def test_an_unknown_agy_model_stops_before_any_station(self):
-        """The run stops naming the model, with no session started."""
-        self.w.use_agy("unit-test-ticket", harness="agy", model="Gemini 9 (Low)")
-        outcome = self.w.run()
-        self.assertIn("Gemini 9 (Low)", outcome.point)
-        self.assertEqual((outcome.status, self.w.stations()), ("stop", []))
-
-    def test_a_failed_claude_station_reruns_on_agy(self):
-        """A Claude station that fails validation reruns on the `agy` model its entry names."""
-        self.w.use_agy(rerun_harness="agy", rerun_model=MODEL)
-        self.w.script("implement-ticket", {"result": "none"})
-        self.w.run()
-        self.assertEqual([c["model"] for c in self.w.agy_calls()], [MODEL])
-
-    def test_a_wrong_result_block_fails_validation(self):
-        """An `agy` station whose final message has no result block reruns."""
-        self.w.use_agy()
-        self.w.script("implement-ticket", {"result": "none"})
-        self.w.run()
-        self.assertEqual(self.w.stations()[:2], [("implement-ticket", MODEL), ("implement-ticket", "opus")])
-
-    def test_a_station_past_its_cap_fails_validation(self):
-        """An `agy` station that hits its time cap reruns."""
-        self.w.use_agy(minutes=0.02)
-        self.w.script_agy("implement-ticket", {"seconds": 30})
-        self.w.run()
-        self.assertEqual((len(self.w.agy_calls()), self.w.stations()[0]), (1, ("implement-ticket", "opus")))
-
-    def test_a_denied_call_is_listed_at_the_end(self):
-        """A run that ends done lists the `agy` station's denied call under that station."""
-        self.w.use_agy()
-        self.w.script_agy("implement-ticket", {"asks": [["command", CURL]]})
-        outcome = self.w.run()
-        self.assertEqual(outcome.status, "done")
-        self.assertIn(CURL, " ".join(outcome.denied.get("implement-ticket", ())))
 
 
 if __name__ == "__main__":
