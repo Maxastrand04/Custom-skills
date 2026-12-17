@@ -74,6 +74,8 @@ def load(level: str, route: list[str], path: Path = SETTINGS_PATH) -> Settings:
     - an entry names a harness, as harness or rerun harness, that the
       orchestrator has no harness piece for, or whose command is not
       installed, naming the level, station and harness;
+    - an entry names an "agy" model, as model or rerun model, that is not in
+      `lib.agy.MODELS`, naming the level, station and model;
     - a named harness has no block under `harnesses`, or its piece rejects
       the block's limits, naming the harness.
     """
