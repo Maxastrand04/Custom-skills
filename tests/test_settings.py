@@ -7,8 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from test_agy import MODEL, AgyWorld  # noqa: E402
 from test_orchestrator import World  # noqa: E402
 
+from lib.agy import MODELS  # noqa: E402
 from lib.settings import SETTINGS_PATH, SettingsError, load  # noqa: E402
 
 GRILLED = ["implement-ticket", "refactor-ticket", "unit-test-ticket", "pr-ticket"]
@@ -55,6 +57,59 @@ class LoadTests(unittest.TestCase):
         self.w.settings_path.write_text("[]")
         with self.assertRaises(SettingsError):
             self.load()
+
+
+class LoadAgyTests(unittest.TestCase):
+    def setUp(self):
+        self.w = AgyWorld(self)
+
+    def load(self):
+        return load("major", GRILLED, self.w.settings_path)
+
+    def test_a_station_can_name_agy(self):
+        """`load` returns a station set to an `agy` model."""
+        self.w.use_agy()
+        setting = self.load().stations["implement-ticket"]
+        self.assertEqual((setting.harness, setting.model), ("agy", MODEL))
+
+    def test_a_rerun_can_name_agy(self):
+        """`load` returns a station whose rerun is an `agy` model."""
+        self.w.use_agy(rerun_harness="agy", rerun_model=MODEL)
+        setting = self.load().stations["implement-ticket"]
+        self.assertEqual((setting.rerun_harness, setting.rerun_model), ("agy", MODEL))
+
+    def test_load_returns_the_time_cap(self):
+        """`load` returns the `agy` block beside Claude's spending cap."""
+        self.w.use_agy(minutes=45)
+        self.assertEqual(self.load().limits["agy"], {"time_cap_minutes": 45})
+
+    def test_every_listed_model_is_accepted(self):
+        """`load` takes every model in `MODELS`."""
+        for model in MODELS:
+            with self.subTest(model):
+                self.w.use_agy(harness="agy", model=model)
+                self.assertEqual(self.load().stations["implement-ticket"].model, model)
+
+    def rejected(self):
+        with self.assertRaises(SettingsError) as caught:
+            self.load()
+        return str(caught.exception)
+
+    def test_an_unlisted_model_is_rejected_by_name(self):
+        """An `agy` model missing from `MODELS` raises SettingsError naming level, station and model."""
+        self.w.use_agy(harness="agy", model="Gemini 9 (Low)")
+        self.assertRegex(self.rejected(), r"major implement-ticket.*Gemini 9 \(Low\)")
+
+    def test_an_unlisted_rerun_model_is_rejected_by_name(self):
+        """An `agy` rerun model missing from `MODELS` raises SettingsError naming level, station and model."""
+        self.w.use_agy(rerun_harness="agy", rerun_model="Gemini 9 (Low)")
+        self.assertRegex(self.rejected(), r"major implement-ticket.*Gemini 9 \(Low\)")
+
+    def test_a_missing_agy_is_rejected(self):
+        """A station naming `agy` raises SettingsError when the command is not installed."""
+        self.w.use_agy()
+        self.w.drop_agy()
+        self.assertIn("not installed", self.rejected())
 
 
 class ShippedSettingsTests(unittest.TestCase):

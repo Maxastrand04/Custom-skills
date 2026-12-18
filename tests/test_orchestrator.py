@@ -3404,5 +3404,66 @@ class PaneUpdateTests(unittest.TestCase):
         self.assertEqual(states(self.box.read()), expected(MEDIUM, 1, "halted"))
 
 
+class AgyStationTests(unittest.TestCase):
+    def setUp(self):
+        from test_agy import CURL, MODEL, AgyWorld  # test_agy imports this module
+
+        self.curl, self.model = CURL, MODEL
+        self.w = AgyWorld(self)
+        self.w.red_branch()
+
+    def test_a_route_with_an_agy_station_finishes(self):
+        """A green `agy` station passes the same validation, and the route ends done."""
+        self.w.use_agy()
+        self.assertEqual((self.w.run().status, len(self.w.agy_calls())), ("done", 1))
+
+    def run_unknown_model(self):
+        self.w.use_agy("unit-test-ticket", harness="agy", model="Gemini 9 (Low)")
+        return self.w.run()
+
+    def test_an_unknown_agy_model_is_named_in_the_stop(self):
+        """The stop's point names the model."""
+        self.assertIn("Gemini 9 (Low)", self.run_unknown_model().point)
+
+    def test_an_unknown_agy_model_stops_before_any_station(self):
+        """The run stops with no session started."""
+        self.assertEqual((self.run_unknown_model().status, self.w.stations()), ("stop", []))
+
+    def test_a_failed_claude_station_reruns_on_agy(self):
+        """A Claude station that fails validation reruns on the `agy` model its entry names."""
+        self.w.use_agy(rerun_harness="agy", rerun_model=self.model)
+        self.w.script("implement-ticket", {"result": "none"})
+        self.w.run()
+        self.assertEqual([c["model"] for c in self.w.agy_calls()], [self.model])
+
+    def test_an_agy_station_without_a_result_block_reruns(self):
+        """An `agy` station whose final message has no result block fails validation."""
+        self.w.use_agy()
+        self.w.script("implement-ticket", {"result": "none"})
+        self.w.run()
+        self.assertEqual(self.w.stations()[:2],
+                         [("implement-ticket", self.model), ("implement-ticket", "opus")])
+
+    def test_an_agy_station_past_its_cap_reruns(self):
+        """An `agy` station that hits its time cap fails validation."""
+        self.w.use_agy(minutes=0.02)
+        self.w.script_agy("implement-ticket", {"seconds": 30})
+        self.w.run()
+        self.assertEqual((len(self.w.agy_calls()), self.w.stations()[0]), (1, ("implement-ticket", "opus")))
+
+    def run_denied_call(self):
+        self.w.use_agy()
+        self.w.script_agy("implement-ticket", {"asks": [["command", self.curl]]})
+        return self.w.run()
+
+    def test_an_agy_station_with_a_denied_call_finishes_the_run(self):
+        """A denied call doesn't stop the route."""
+        self.assertEqual(self.run_denied_call().status, "done")
+
+    def test_an_agy_denied_call_is_listed_at_the_end(self):
+        """The run lists the denied call under its station."""
+        self.assertIn(self.curl, " ".join(self.run_denied_call().denied.get("implement-ticket", ())))
+
+
 if __name__ == "__main__":
     unittest.main()

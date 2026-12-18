@@ -14,6 +14,10 @@ class GetTests(unittest.TestCase):
         """`get("claude", ...)` returns a harness named claude."""
         self.assertEqual(harness.get("claude", {"budget_usd": 5}).name, "claude")
 
+    def test_get_returns_the_agy_harness(self):
+        """`get("agy", ...)` returns a harness named agy."""
+        self.assertEqual(harness.get("agy", {"time_cap_minutes": 30}).name, "agy")
+
     def test_get_raises_key_error_for_an_unknown_name(self):
         """`get` raises KeyError for a harness name it has no piece for."""
         with self.assertRaises(KeyError):
